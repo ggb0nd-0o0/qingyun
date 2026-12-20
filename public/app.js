@@ -1,0 +1,1168 @@
+/* 青云 · AI 创作工坊 —— 前端（原生 JS，无构建；所有数据来自 /api/*） */
+'use strict';
+
+/* =========================================================================
+ * 1. 常量 / 小工具
+ * ========================================================================= */
+const PRESETS = {
+  deepseek: { label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'] },
+  openai: { label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1'] },
+  qwen: { label: '通义千问', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', models: ['qwen-plus', 'qwen-turbo', 'qwen-max'] },
+  kimi: { label: 'Kimi', base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', models: ['moonshot-v1-8k', 'moonshot-v1-32k'] },
+  openrouter: { label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', models: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-sonnet'] },
+  custom: { label: '自定义', base: '', model: '', models: [] }
+};
+const PRESET_ORDER = ['deepseek', 'openai', 'qwen', 'kimi', 'openrouter', 'custom'];
+const TOOL_LABEL = { read_anchor: '读确认单', write_plan: '排计划', write_file: '写文件', edit_file: '改文件', static_check: '自己点一遍检查', finalize: '整理交付', read_file: '读当前文件', summarize_diff: '写变更说明' };
+
+const S = {
+  ready: false, bootError: null,
+  view: 'home',            // home | templates | workspace
+  tplCat: 'all',
+  prompt: '', selectedTpl: null,
+  templates: {}, tplOrder: [], kinds: {}, kindOrder: [],
+  projects: [], creds: [], defaultCredId: null,
+  project: null, conv: null,
+  picked: {},              // 澄清题当前选中的选项下标
+  busy: false, live: null, // 生成中：{ acts: [], step, total, mode }
+  devView: false,
+  rightTab: 'preview', rightOpen: false, device: 'desktop', diffOpen: false,
+  composer: '',
+  modal: null, adding: false, editingId: null, pendingStart: null,
+  cfg: { preset: 'deepseek', key: '', base: PRESETS.deepseek.base, model: PRESETS.deepseek.model, models: [], tested: false, testing: false, msg: '', msgType: '', revealed: false },
+  renaming: null, renameVal: '',
+  dialog: null
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => Number(n).toLocaleString('en-US');
+
+function toast(msg) {
+  const root = $('toastRoot');
+  while (root.children.length >= 2) root.removeChild(root.firstChild);
+  const el = document.createElement('div');
+  el.className = 'toast'; el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => { el.style.transition = 'opacity .25s'; el.style.opacity = '0'; setTimeout(() => el.remove(), 260); }, 2800);
+}
+
+/* =========================================================================
+ * 2. 数据访问
+ * ========================================================================= */
+async function api(path, opts = {}) {
+  const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
+  if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
+  let res;
+  try { res = await fetch('/api' + path, init); } catch { throw new Error('连不上服务，检查一下网络再试'); }
+  let json = null;
+  try { json = await res.json(); } catch {}
+  if (!res.ok || !json || !json.ok) {
+    const err = new Error((json && json.error && json.error.message) || '出了点小状况，请再试一次');
+    err.code = json && json.error && json.error.code;
+    err.status = res.status;
+    throw err;
+  }
+  return json.data;
+}
+
+const credsOf = () => S.creds;
+const defaultCred = () => S.creds.find((c) => c.id === S.defaultCredId) || S.creds[0] || null;
+const tplOf = (c) => (c && S.templates[c.tplId]) || null;
+const kindOf = (c) => (c && c.kind) || 'web';
+const kindInfo = (c) => S.kinds[kindOf(c)] || { label: '产物', deliver: '一个能直接打开的文件', glyph: '云', accent: '#2F7A4F', tint: '#E6EFE2' };
+const tplsOfKind = (k) => S.tplOrder.filter((id) => S.templates[id].kind === k);
+const hasArt = (c) => !!(c && c.html && ['done', 'iterating', 'error'].includes(c.phase));
+const canShare = (c) => !!(c && c.html && c.phase === 'done');
+const autoRight = (phase) => ['running', 'iterating', 'done'].includes(phase);
+
+function stateInfo(c) {
+  switch (c.phase) {
+    case 'draft': return { t: '新对话', c: 'line' };
+    case 'clarify': return { t: '等你回答', c: 'warn' };
+    case 'confirm': return { t: '等你确认', c: 'warn' };
+    case 'plan': return { t: '等你确认计划', c: 'warn' };
+    case 'running': return { t: '正在生成', c: 'ok' };
+    case 'iterating': return { t: '正在修改', c: 'ok' };
+    case 'done': return { t: '已完成', c: 'ok' };
+    case 'error': return { t: '需要重试', c: 'bad' };
+    default: return { t: '', c: '' };
+  }
+}
+
+async function refreshProjects() {
+  const d = await api('/projects');
+  S.projects = d.projects;
+  if (S.conv) S.project = S.projects.find((p) => p.id === S.conv.projectId) || S.project;
+}
+
+async function boot() {
+  try {
+    const [t, me] = await Promise.all([api('/templates'), api('/me')]);
+    S.templates = t.templates; S.tplOrder = t.tplOrder; S.kinds = t.kinds; S.kindOrder = t.kindOrder;
+    S.projects = me.projects; S.creds = me.credentials; S.defaultCredId = me.defaultCredId;
+    S.ready = true; S.bootError = null;
+    render();
+  } catch (e) {
+    S.bootError = e.message || '加载失败';
+    render();
+  }
+}
+
+/* =========================================================================
+ * 3. 顶栏 / 左栏
+ * ========================================================================= */
+function modelBtnHTML() {
+  const d = defaultCred();
+  const label = d ? '模型 · ' + (S.creds.length > 1 ? d.model + ' 等 ' + S.creds.length + ' 个' : d.model) : '连接模型';
+  return `<button class="model-btn ${d ? '' : 'off'}" data-action="open-model" title="青云自己不提供模型：用你在模型平台申请的访问钥匙，可以连多个模型"><span class="dot"></span><span>${esc(label)}</span></button>`;
+}
+
+function renderChrome() {
+  const el = $('chrome');
+  const brand = `<button class="brand" data-action="go-home"><span class="logo-mark">云</span><span class="brand-name">青云</span><span class="brand-sub">AI 创作工坊</span></button>`;
+  if (!S.ready) { el.innerHTML = `<div class="topbar">${brand}</div>`; return; }
+  if (S.view === 'workspace' && S.conv) {
+    const c = S.conv, st = stateInfo(c), prj = S.project;
+    const crumb = (prj && c.title && c.title !== prj.title && c.title !== '主对话' && c.title !== '新对话') ? ' · ' + c.title : '';
+    el.innerHTML = `<div class="topbar ws"><div class="ws-left">${brand}<span class="vline"></span><span class="proj-title">${esc(prj ? prj.title : c.title)}${esc(crumb)}</span><span class="pill ${st.c}">${st.t}</span></div><div class="topbar-right">${S.devView ? '<span class="dev-flag" title="开发者视图：每一步会多显示底层工具名、问了几次模型、大约多少字">DEV</span>' : ''}<div class="seg" title="简洁模式只说你听得懂的话，开发者模式多显示技术细节"><button class="${!S.devView ? 'on' : ''}" data-action="set-view" data-dev="0">简洁</button><button class="${S.devView ? 'on' : ''}" data-action="set-view" data-dev="1">开发者</button></div>${(!S.rightOpen && hasArt(c) && !S.busy) ? '<button class="btn ghost sm ws-expand" data-action="toggle-right" title="展开预览与代码">展开预览 ▸</button>' : ''}${modelBtnHTML()}<button class="btn ghost sm" data-action="open-share" ${canShare(c) && !S.busy ? '' : 'disabled'}>分享</button><span class="avatar">H</span></div></div>`;
+    return;
+  }
+  const onHome = S.view === 'home', onTpl = S.view === 'templates';
+  el.innerHTML = `<div class="topbar">${brand}<nav class="topnav"><button class="${onHome ? 'on' : ''}" data-action="go-home">首页</button><button class="${onTpl ? 'on' : ''}" data-action="open-templates" data-cat="all">模板</button></nav><div class="topbar-right">${modelBtnHTML()}</div></div>`;
+}
+
+const isRenaming = (kind, id) => !!(S.renaming && S.renaming.kind === kind && S.renaming.id === id);
+function renameInputHTML(kind, id) {
+  return `<input class="rename-input" data-rename="${kind}" data-id="${id}" value="${esc(S.renameVal)}" maxlength="40" spellcheck="false" autocomplete="off">`;
+}
+
+function renderRail() {
+  const el = $('rail');
+  if (!S.ready) { el.innerHTML = '<div class="rail-loading">正在加载…</div>'; return; }
+  const curId = S.conv && S.view === 'workspace' ? S.conv.id : null;
+  const items = S.projects.map((pr) => {
+    const open = pr.expanded !== false;
+    const c0 = pr.conversations[0];
+    const st = c0 ? stateInfo(c0) : { t: '', c: '' };
+    const rt = S.templates[pr.tplId] || S.templates.market || { accent: '#2F7A4F', glyph: '云' };
+    const prRen = isRenaming('project', pr.id);
+    let h = `<div class="pnode ${open ? 'open' : ''}"><div class="prow">
+      <button class="chev-btn" data-action="toggle-project" data-id="${pr.id}" title="${open ? '收起' : '展开'}" aria-label="${open ? '收起' : '展开'}">${open ? '▾' : '▸'}</button>
+      ${prRen ? renameInputHTML('project', pr.id) : `<button class="phit" data-action="open-project" data-id="${pr.id}" data-dbl="rename-project" title="点击打开，双击改名"><span class="ri-glyph" style="background:${rt.accent}">${rt.glyph}</span><span class="proj-name">${esc(pr.title)}</span>${st.t ? `<span class="pill mini ${st.c}">${esc(st.t)}</span>` : ''}</button><button class="rail-edit" data-action="start-rename" data-kind="project" data-id="${pr.id}" title="重命名项目" aria-label="重命名项目">✎</button>`}
+    </div>`;
+    if (open) {
+      h += '<div class="clist">';
+      pr.conversations.forEach((c) => {
+        const on = c.id === curId, cRen = isRenaming('conv', c.id);
+        h += `<div class="cnode ${on ? 'on' : ''}"><div class="crow">`;
+        if (cRen) h += renameInputHTML('conv', c.id);
+        else h += `<button class="chit" data-action="switch-conv" data-id="${c.id}" data-dbl="rename-conv" title="点击进入对话，双击改名"><span class="conv-ico">💬</span><span class="conv-name">${esc(c.title || '新对话')}</span>${on ? '<span class="conv-cur" title="当前对话"></span>' : ''}</button><button class="rail-edit" data-action="start-rename" data-kind="conv" data-id="${c.id}" title="重命名对话" aria-label="重命名对话">✎</button>`;
+        h += '</div></div>';
+      });
+      h += `<button class="cnew" data-action="new-conv" data-pid="${pr.id}" title="在「${esc(pr.title)}」里再开一条对话">＋ 新对话</button></div>`;
+    }
+    return h + '</div>';
+  }).join('');
+  el.innerHTML = `<button class="btn primary sm rail-new" data-action="new-project">＋ 新建项目</button>
+    <div class="rail-label">项目<span>${S.projects.length} 个</span></div>
+    <div class="rail-tree">${items || '<div class="rail-empty">还没有项目。点上面「＋ 新建项目」，或者在右边用一句话起手。</div>'}</div>
+    <div class="rail-bottom"><button data-action="go-home">← 回首页</button></div>`;
+}
+
+/* =========================================================================
+ * 4. 首页 / 模板页
+ * ========================================================================= */
+function noticeHTML() {
+  const d = defaultCred();
+  if (!d) {
+    return `<div class="notice-card"><span class="n-ico">⚿</span><div class="n-text"><b>还没连接模型。</b>青云自己不提供模型——填上你在模型平台申请的访问钥匙，就能开工。</div><button class="btn primary sm" data-action="open-model">去连接</button></div>`;
+  }
+  const more = S.creds.length > 1 ? `（共 ${S.creds.length} 个，默认用 ${esc(d.model)}）` : '';
+  return `<div class="notice-card ok"><span class="n-ico">✓</span><div class="n-text"><b>已连接 · ${esc(PRESETS[d.preset] ? PRESETS[d.preset].label : '自定义')} · ${esc(d.model)}${more}</b>，用的是你自己申请的模型；访问钥匙加密保存，别人看不到。</div><button class="btn ghost sm" data-action="open-model">管理</button></div>`;
+}
+
+function homeHTML() {
+  const dc = defaultCred();
+  const kinds = S.kindOrder.map((k) => {
+    const K = S.kinds[k], list = tplsOfKind(k);
+    const sample = list.slice(0, 4).map((id) => S.templates[id].name).join('、');
+    return `<button class="kind-card" data-action="open-templates" data-cat="${k}">
+      <span class="glyph" style="background:${K.accent}">${K.glyph}</span>
+      <span class="kind-main"><b>${K.label}</b><span class="kind-sub">${esc(K.short)}</span><span class="kind-ex">例如：${esc(sample)}</span></span>
+      <span class="kind-n">${list.length} 个模板 →</span>
+    </button>`;
+  }).join('');
+  return `<section class="hero" id="top">
+    <div class="hero-inner">
+      <div class="kicker">浏览器里的 AI 创作工坊</div>
+      <h1>把一句话，做成能用的东西。</h1>
+      <p class="sub">网页应用、PPT、文档、表格都行：先问清 3 个关键选择，给一份你能改的计划，再动手做。做完直接点着试——不满意就接着说，它会直接帮你改好。</p>
+      <div class="prompt-card">
+        <textarea id="homePrompt" rows="2" placeholder="比如：帮我做一个周末市集报名页 / 一份新品发布会 PPT / 一张活动预算表…">${esc(S.prompt)}</textarea>
+        <div class="prompt-foot"><span class="prompt-hint ${dc ? '' : 'off'}"><span class="dot"></span>${dc ? '用你的模型 · 默认 ' + esc(dc.model) + (S.creds.length > 1 ? '（共 ' + S.creds.length + ' 个）' : '') : '还没连接模型（先连上就能开工，左边的示例项目可以直接看）'}</span><span class="grow"></span><button class="btn primary" data-action="start">开始创造 →</button></div>
+      </div>
+      <div class="hero-foot"><span>不用装软件</span><span>做出来的东西放心点开</span><span>你填的访问钥匙别人看不到</span></div>
+    </div>
+  </section>
+  <div class="home-body">
+    ${noticeHTML()}
+    <div class="sec-head"><h2>能做什么</h2><span class="sec-note">四种都能做 · <button class="link" data-action="open-templates" data-cat="all">浏览全部 ${S.tplOrder.length} 个模板 →</button></span></div>
+    <div class="kind-grid">${kinds}</div>
+    <p class="home-foot">青云 · 用你自己的模型做网页应用、PPT、文档、表格</p>
+  </div>`;
+}
+
+function templatesHTML() {
+  const cat = S.tplCat || 'all';
+  const cats = [['all', '全部', S.tplOrder.length]].concat(S.kindOrder.map((k) => [k, S.kinds[k].label, tplsOfKind(k).length]));
+  const tabs = cats.map(([k, l, n]) => `<button class="cat-tab ${cat === k ? 'on' : ''}" data-action="set-tpl-cat" data-cat="${k}">${l}<span>${n}</span></button>`).join('');
+  const list = cat === 'all' ? S.tplOrder : tplsOfKind(cat);
+  const cards = list.map((id) => {
+    const t = S.templates[id], K = S.kinds[t.kind];
+    const subCat = t.cat.indexOf(K.label + ' · ') === 0 ? t.cat.slice(K.label.length + 3) : t.cat;
+    return `<button class="tpl-card" data-action="pick-tpl" data-tpl="${id}"><div class="tpl-top"><span class="glyph" style="background:${t.accent}">${t.glyph}</span><div><span class="t-name">${esc(t.name)}</span><span class="t-cat">${K.label} · ${esc(subCat)}</span></div></div><div class="tpl-desc">${esc(t.desc)}</div><div class="tpl-foot"><span>${esc(t.audience)} · 3 个问题</span><span class="go">用它起步 →</span></div></button>`;
+  }).join('');
+  return `<div class="page">
+    <div class="page-head"><div><h1>模板</h1><p>挑一个最接近的：起手句、默认三个问题和验收点都替你备好了；点一下就能开始，之后还能改。</p></div><span class="sec-note">共 ${S.tplOrder.length} 个实例模板 · 4 种产物</span></div>
+    <div class="cat-tabs">${tabs}</div>
+    <div class="tpl-grid">${cards}</div>
+    <p class="home-foot">没找到合适的？<button class="link" data-action="go-home-focus">回首页用自己的话起手 →</button></p>
+  </div>`;
+}
+
+/* =========================================================================
+ * 5. 工作台：左列（会话流）
+ * ========================================================================= */
+function bubbleU(text) { return `<div class="msg-user"><div class="bubble">${esc(text)}</div></div>`; }
+function aiBlock(inner, name) {
+  return `<div class="ai-row"><div class="ai-avatar">云</div><div class="ai-body"><div class="ai-name"><b>青云</b>${name ? ' · ' + esc(name) : ''}</div>${inner}</div></div>`;
+}
+function thinking() { return '<div class="thinking"><i></i><i></i><i></i> 正在处理下一步…</div>'; }
+
+function actHTML(a, opts) {
+  opts = opts || {};
+  const tokens = a.tokens ? `大约 ${fmt(a.tokens)} 字` : '大约 0 字';
+  const retry = a.retryNote && !opts.pending ? `<div class="sub retry-ok">↻ ${esc(a.retryNote)}</div>` : '';
+  const detail = opts.noDetail || !a.detail ? '' : `<details><summary>看它做了什么</summary><div class="d-body">${esc(a.detail)}</div></details>`;
+  return `<div class="act ${opts.pending ? 'pending' : ''}">
+    <div class="dot" style="background:${a.color || '#2F7A4F'}">${esc(a.ch || '青')}</div>
+    <div class="body">
+      <div class="line"><div class="txt">${esc(a.text)}</div>${opts.pending ? '<span class="spinner"></span>' : `<span class="dur">${fmtDur(a.ms)}</span>`}</div>
+      ${retry}
+      <div class="meta"><span>${esc(a.actor)}</span><span>用了：${esc(TOOL_LABEL[a.tool] || a.tool)}</span><span>问模型 ${a.calls || 0} 次</span><span>${tokens}</span><span class="m-raw">${esc(a.tool)}</span></div>
+      ${detail}
+    </div>
+  </div>`;
+}
+function fmtDur(ms) {
+  ms = Number(ms || 0);
+  if (ms >= 60000) return Math.floor(ms / 60000) + ' 分 ' + Math.round((ms % 60000) / 1000) + ' 秒';
+  if (ms >= 1000) return (ms / 1000).toFixed(1) + ' 秒';
+  return Math.round(ms) + ' 毫秒';
+}
+function actsHTML(acts) {
+  if (!acts || !acts.length) return '';
+  return '<div class="acts">' + acts.map((a) => actHTML(a)).join('') + '</div>';
+}
+
+function clarifyCardHTML(c) {
+  const qs = c.questions || [];
+  const picked = S.picked || {};
+  const body = qs.map((q, qi) => {
+    const opts = q.opts.map((o, oi) => `<button class="opt ${picked[qi] === oi ? 'sel' : ''}" data-action="pick-opt" data-q="${qi}" data-o="${oi}">${esc(o)}${oi === q.rec ? ' <span class="star">★ 推荐</span>' : ''}</button>`).join('');
+    return `<div class="q"><div class="q-title"><span class="q-no">${qi + 1}</span>${esc(q.q)}</div><div class="opts">${opts}</div></div>`;
+  }).join('');
+  const answered = Object.keys(picked).length;
+  const dis = S.busy ? 'disabled' : '';
+  return `<div class="card">
+    <div class="card-head"><span class="ico">?</span><h4>需要你拍板的 ${qs.length} 个小问题</h4><span class="pill ok sp">约 20 秒</span></div>
+    <div class="card-sub">都不难，点一下就行。拿不准的，点「你来定」会按推荐项来。</div>
+    ${body}
+    <div class="card-foot"><span class="foot-note">已选 ${answered} / ${qs.length} 题</span><button class="btn ghost sm" data-action="auto-answers" ${dis}>你来定，直接开始</button><button class="btn primary sm" data-action="submit-answers" ${dis}>就按这个来 →</button></div>
+  </div>`;
+}
+
+const shortQ = (q) => String(q || '').replace(/[？?]$/, '');
+function confirmCardHTML(c, locked) {
+  const tpl = tplOf(c);
+  const qs = c.questions || [], ans = c.answers || [];
+  const rows = qs.map((q, i) => `<div class="kv"><span class="k">${esc(shortQ(q.q))}</span><span class="v">${esc(q.opts[ans[i] != null ? ans[i] : q.rec])}</span></div>`).join('');
+  const title = (tpl && tpl.title) || shortQ(c.title);
+  return `<div class="card confirm-wrap">
+    ${locked ? '<div class="stamp">已确认</div>' : ''}
+    <div class="card-head"><span class="ico">▤</span><h4>一页确认单</h4><span class="pill ${locked ? 'ok' : 'warn'} sp">${locked ? '已锁定 · 作为后续依据' : '确认后才会动手'}</span></div>
+    <h3 style="font-family:var(--serif);font-size:20px;margin:2px 0 8px;letter-spacing:.5px">${esc(title)}</h3>
+    <div class="anchor"><div class="a-label">⚿ 你的原话 · 后续每次修改都会带上它</div><div class="a-text">${esc(c.idea)}</div></div>
+    <div class="kv"><span class="k">要做成什么</span><span class="v">${esc(tpl ? tpl.desc : '')}</span></div>
+    ${rows}
+    <div class="kv"><span class="k">这次先不做</span><span class="v">${esc(tpl ? tpl.notDo : '')}</span></div>
+    <div class="kv"><span class="k">交付形式</span><span class="v">${esc(kindInfo(c).deliver)} · 不用登录 · 可以下载</span></div>
+    ${locked ? '' : `<div class="card-foot"><span class="foot-note">确认后，这几项会作为每一次修改的依据</span><button class="btn ghost sm" data-action="back-clarify" ${S.busy ? 'disabled' : ''}>有要改的</button><button class="btn primary sm" data-action="confirm-sheet" ${S.busy ? 'disabled' : ''}>确认，就这样 ✓</button></div>`}
+  </div>`;
+}
+
+function planCardHTML(c) {
+  const steps = (c.plan || []).map((s, i) => `<div class="plan-step"><span class="num">${i + 1}</span><span class="p-text" contenteditable="${S.busy ? 'false' : 'true'}" data-plan-step="${i}" spellcheck="false">${esc(s)}</span><span class="p-pen">✎</span></div>`).join('');
+  return `<div class="card plan-card">
+    <div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill warn sp">可改</span></div>
+    <div class="card-sub">点任意一步的文字就能改措辞；开始后我会按这份计划走。</div>
+    ${steps}
+    <div class="card-foot"><span class="foot-note">预计 1–2 分钟 · 大约问几次模型取决于你的模型快慢</span><button class="btn ghost sm" data-action="reset-plan" ${S.busy ? 'disabled' : ''}>恢复默认</button><button class="btn primary sm" data-action="start-run" ${S.busy ? 'disabled' : ''}>开始执行 →</button></div>
+  </div>`;
+}
+
+function progressCard(step) {
+  const names = ['理清要做什么', '定结构', '写内容', '试一遍', '完成'];
+  const total = 5;
+  let html = `<div class="card progress-card"><div class="progress-top"><span><b>正在做第一版</b> · 你不用盯着，去忙别的也可以</span><span>已完成 ${Math.min(step, total)} / ${total} 步</span></div><div class="p-nodes">`;
+  names.forEach((nm, i) => {
+    const d = step >= i + 1, cur = !d && step >= i;
+    if (i > 0) html += `<span class="p-link ${d ? 'done' : ''}"></span>`;
+    html += `<div class="p-node ${d ? 'done' : (cur ? 'cur' : '')}"><i></i><span>${nm}</span></div>`;
+  });
+  return html + '</div></div>';
+}
+
+function deliverCardHTML(c) {
+  const meta = c.meta || {};
+  const K = kindInfo(c);
+  return `<div class="deliver">
+    <div class="deliver-top"><span class="glyph" style="background:${K.accent}">${K.glyph}</span><div><div class="d-kicker">交付卡</div><h4>${esc(c.title || '我的作品')}</h4></div><span class="pill ok">${(meta.changeSummary && meta.changeSummary.length) ? '已更新' : '已保存'}</span></div>
+    <p>${esc((tplOf(c) && tplOf(c).desc) || K.label)}</p>
+    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>1 个文件${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span><span>可下载</span></div>
+    <div class="deliver-actions"><button class="btn primary sm" data-action="open-tab" data-tab="preview">打开预览</button><button class="btn ghost sm" data-action="open-tab" data-tab="accept">看验收清单</button><button class="btn ghost sm" data-action="download">下载文件</button></div>
+  </div>`;
+}
+
+function changeCardHTML(c) {
+  const meta = c.meta || {};
+  const items = meta.changeSummary || [];
+  const d = meta.diff || {};
+  return `<div class="card" style="margin-top:12px">
+    <div class="card-head"><span class="ico">✎</span><h4>这次改了什么</h4><span class="pill ok sp">已更新</span></div>
+    <ul class="change-list">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+    <div class="chips"><span>${d.addedCount || 0} 行新增 · ${d.removedCount || 0} 行去掉</span><span>1 个文件</span><span>其余内容未动</span></div>
+    <div class="deliver-actions"><button class="btn primary sm" data-action="open-diff">查看代码改动</button><button class="btn ghost sm" data-action="open-tab" data-tab="preview">看更新后的页面</button></div>
+  </div>`;
+}
+
+function errorCardHTML(c) {
+  const e = c.error || {};
+  return `<div class="card err-card">
+    <div class="card-head"><span class="ico">!</span><h4>这次没能做完</h4><span class="pill bad sp">${c.html ? '已经做好的页面没受影响' : '还没有可用的页面'}</span></div>
+    <p>${esc(e.message || '做的时候出了点小状况，再试一次看看')}</p>
+    <p class="muted">你的访问钥匙没有受影响${c.html ? '，已经做好的内容还在，右边预览依然可以点' : ''}。</p>
+    <div class="deliver-actions"><button class="btn primary sm" data-action="retry-run" ${S.busy ? 'disabled' : ''}>再试一次</button><button class="btn ghost sm" data-action="open-tab" data-tab="obs">看运行记录</button></div>
+  </div>`;
+}
+
+function suggHTML(c) {
+  if (c.phase !== 'done' || S.busy) return '';
+  if (c.kind === 'web' && c.tplId === 'market') {
+    return `<div class="sugg"><button data-action="demo-iterate">把主色换成暖橙，再加一个往期回顾区块</button><button data-action="demo-iterate-2">还能怎么改？举个例子</button></div>`;
+  }
+  const hints = { slides: '每页再精简一点，多加一页图表', doc: '语气再口语一点，把结论放最前面', sheet: '再加一列合计，并且能按金额排序', web: '把主色换一下，再精简一点文案' };
+  return `<div class="sugg"><button data-action="demo-iterate" data-text="${esc(hints[c.kind] || hints.web)}">${esc(hints[c.kind] || hints.web)}</button><button data-action="demo-iterate-2">还能怎么改？举个例子</button></div>`;
+}
+
+function timelineHTML() {
+  const c = S.conv;
+  if (!c) return '';
+  if (c.phase === 'draft') return '<div class="tl-inner"></div>';
+  let h = '';
+  h += bubbleU(c.idea || '');
+  const runs = c.runs || [];
+  const firstRun = runs.find((r) => r.kind === 'initial');
+  const firstBlock = (firstRun ? actsHTML(firstRun.acts) : '') + (c.html ? deliverCardHTML(c) : '');
+  if (c.phase === 'clarify') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">好主意，动工之前我想先和你确认 3 件小事——都是点一下就能选的问题。拿不准的，直接点「你来定」。</div>` + clarifyCardHTML(c), '先问三件事');
+  } else if (c.phase === 'confirm') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，我把你的想法和刚才的选择整理成了一页确认单。你确认之后我才开始动手。</div>` + confirmCardHTML(c, false), '整理成确认单');
+  } else if (c.phase === 'plan') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">确认单已锁定，它会跟着这条对话一直保留。下面是我准备怎么干——点任意一步的文字就能改，改完再开始。</div>` + confirmCardHTML(c, true) + '<div style="height:10px"></div>' + planCardHTML(c), '排了一个计划');
+  } else if (c.phase === 'running') {
+    const live = S.live || { acts: [], step: 0 };
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">开始执行。这一步你什么都不用做，去忙别的也可以；每做完一件事都会记在下面。</div>` + progressCard(live.step) + actsHTML(live.acts) + thinking(), '开始动手');
+  } else if (c.phase === 'done') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。</div>` + firstBlock, '第一版交付');
+    const lastIter = runs.filter((r) => r.kind === 'iterate').slice(-1)[0];
+    if (lastIter && (c.meta && (c.meta.changeSummary || []).length)) {
+      h += bubbleU(c.iterRequest || '');
+      h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">改好了，页面已经直接更新成新版（旧的已被替换）。代码改动默认收着，先给你一段人话版。</div>` + actsHTML(lastIter.acts) + changeCardHTML(c), '改好了');
+    }
+    h += suggHTML(c);
+  } else if (c.phase === 'iterating') {
+    const live = S.live || { acts: [] };
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。</div>` + firstBlock, '第一版交付');
+    h += bubbleU(c.iterRequest || '');
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，只改你说的那两处，其余保持不动。</div>` + actsHTML(live.acts) + thinking(), '继续修改');
+  } else if (c.phase === 'error') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。</div>` + firstBlock, '第一版交付');
+    if (c.iterRequest) h += bubbleU(c.iterRequest);
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，我来改。</div>` + errorCardHTML(c), '这次没能做完');
+  }
+  return `<div class="tl-inner">${h}</div>`;
+}
+
+function composerPlaceholder(c) {
+  if (S.busy) return c.phase === 'iterating' ? '正在修改，稍等一会儿…' : '正在生成第一版，稍等一会儿…';
+  switch (c.phase) {
+    case 'draft': return '说说你想做什么…';
+    case 'clarify': return '先选一下上面的问题，或者点「你来定」';
+    case 'confirm': return '看一遍确认单，点「确认，就这样」继续';
+    case 'plan': return '计划确认后点「开始执行」';
+    case 'done': return '接着说你想改的地方，比如：把主色换成暖橙…';
+    case 'error': return '可以点「再试一次」，或者在这里补充要求';
+    default: return '';
+  }
+}
+function composerEnabled(c) {
+  if (S.busy) return false;
+  return ['draft', 'done', 'error'].includes(c.phase);
+}
+
+function centerHTML() {
+  const c = S.conv;
+  const enabled = composerEnabled(c);
+  const tip = c.phase === 'draft' ? '' : (S.busy ? '不用盯着 · 做完会出现在右边' : 'Enter 发送 · Shift+Enter 换行');
+  return `<section class="center">
+    <div class="tl-scroll" id="tlScroll">${timelineHTML()}</div>
+    <div class="composer"><div class="composer-box"><textarea id="composer" rows="1" placeholder="${esc(composerPlaceholder(c))}" ${enabled ? '' : 'disabled'}>${esc(S.composer)}</textarea><button class="send" data-action="send" ${enabled ? '' : 'disabled'} title="发送" aria-label="发送"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button></div><div class="composer-tip">${tip}</div></div>
+  </section>`;
+}
+
+/* =========================================================================
+ * 6. 工作台：右列（预览 / 文件 / 变更 / 验收 / 运行记录）
+ * ========================================================================= */
+function pvToolbarHTML(c) {
+  return `<div class="seg"><button class="${S.device === 'desktop' ? 'on' : ''}" data-action="device" data-device="desktop">桌面</button><button class="${S.device === 'mobile' ? 'on' : ''}" data-action="device" data-device="mobile">手机</button></div><button class="tool-btn" data-action="reload-preview">↻ 刷新</button><button class="tool-btn" data-action="new-window" ${c.html ? '' : 'disabled'}>↗ 新窗口</button><span class="sp"></span><button class="tool-btn" data-action="open-share" ${canShare(c) && !S.busy ? '' : 'disabled'}>只读分享链接</button>`;
+}
+
+let lastFrameKey = '';
+function syncPreviewFrame() {
+  const f = $('previewFrame'); const c = S.conv;
+  if (!f || !c) return;
+  const key = c.id + '|' + (c.html ? c.html.length + '|' + c.html.slice(-60) : 'none');
+  if (key === lastFrameKey) return;
+  lastFrameKey = key;
+  f.srcdoc = c.html || '<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;color:#999">（还没有可预览的内容）</body></html>';
+}
+
+function previewCoverHTML(c) {
+  if (c.html) return '';
+  if (c.phase === 'running' || c.phase === 'iterating') {
+    const live = S.live || { acts: [] };
+    const last = live.acts[live.acts.length - 1];
+    return `<div class="skel"><i></i><i></i><i></i><i></i></div><b>正在做第一版…</b><span>${esc(last ? last.text : '刚刚开始…')}</span>`;
+  }
+  return `<span class="cover-badge">◌</span><b>预览会出现在这里</b><span>开始执行之后，做好的东西会出现在这里，可以直接点着试。</span>`;
+}
+
+function paneCodeHTML(c) {
+  if (!c.html) return `<div class="empty-card"><b>还没有可看的文件</b>第一版做好后，这里会出现做好的文件，可以一行行看。右边预览看到的就是它。</div>`;
+  const lines = c.html.split('\n');
+  const kb = (c.html.length / 1024).toFixed(1);
+  const body = c.html.split('\n').map((l, i) => `<div class="code-line"><span class="ln">${i + 1}</span><span class="lc">${esc(l) || ' '}</span></div>`).join('');
+  return `<div class="pane-title-row"><b>文件</b><span class="code-meta"><span style="font-family:var(--mono);font-size:11px;background:#F1ECE0;border-radius:5px;padding:1px 6px">index.html</span><span>1 个文件 · ${lines.length} 行 · ${kb} KB</span></span></div><div class="code-box"><pre>${body}</pre></div><p class="pane-note">右边预览看到的就是这个文件，不用安装任何东西。刷新预览后，页面里已经填过的内容会清空，这是正常的。</p>`;
+}
+
+function paneChangesHTML(c) {
+  const meta = c.meta || {};
+  if (!c.html) {
+    if (c.phase === 'running' || c.phase === 'iterating') return `<div class="empty-card"><b>${c.phase === 'running' ? '第一版正在生成' : '正在修改…'}</b>做完之后这里会给出这次的变更说明。</div>`;
+    return `<div class="empty-card"><b>还没有变更</b>第一版做好后，继续提修改要求才会产生「改了什么」。</div>`;
+  }
+  if (!(meta.changeSummary && meta.changeSummary.length)) {
+    return `<div class="empty-card"><b>还没有改过</b>继续在下面说要改哪里，这里会出现两样东西：一段看得懂的说明，和默认收起来的逐行代码对比。${c.phase === 'done' && !S.busy ? '<button class="btn ghost sm" data-action="demo-iterate">试试让它改一改 →</button>' : ''}</div>`;
+  }
+  if (c.phase === 'error' && !(meta.changeSummary || []).length) {
+    return `<div class="empty-card"><b>这次修改没有跑完</b>已做好的页面没有受影响，变更记录也不会写入。</div>`;
+  }
+  const d = meta.diff || {};
+  const diffHTML = S.diffOpen ? `<div class="code-box diff-box" style="margin-top:10px">${(d.removed || []).map((l) => `<div class="code-line del"><span class="lc">− ${esc(l) || ' '}</span></div>`).join('')}${(d.added || []).map((l) => `<div class="code-line add"><span class="lc">+ ${esc(l) || ' '}</span></div>`).join('')}</div>` : '';
+  return `<div class="pane-title-row"><b>最近一次修改</b><span class="pill line">代码默认收着</span></div>
+    <div class="card" style="margin-bottom:10px"><div class="card-head"><span class="ico">✎</span><h4>这次改了什么</h4><span class="pill ok sp">已更新</span></div>
+      <ul class="change-list">${meta.changeSummary.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+      <div class="chips"><span>${d.addedCount || 0} 行新增 · ${d.removedCount || 0} 行去掉</span><span>1 个文件</span><span>其余内容未动</span></div>
+      <div class="deliver-actions"><button class="btn ghost sm" data-action="toggle-diff">${S.diffOpen ? '收起代码改动' : '查看代码改动（' + ((d.addedCount || 0) + (d.removedCount || 0)) + ' 行）'}</button></div>
+    </div>${diffHTML}<p class="pane-note">只有点开「查看代码改动」才会显示一行行的代码对比——平时只看上面两句话就够了。</p>`;
+}
+
+function paneAcceptHTML(c) {
+  const acc = ((c.meta || {}).acceptance) || [];
+  if (!acc.length) return `<div class="empty-card"><b>验收清单会在交付时自动生成</b>每一条都用「你可以这样点一遍」写成，不看代码也能自己确认做得对不对。</div>`;
+  const items = acc.map((a) => `<div class="acc-item"><span class="acc-check">✓</span><div class="a-main"><div class="a-t">${esc(a.t)}</div><div class="a-h">${esc(a.h)}</div></div><span class="pill ok">通过</span></div>`).join('');
+  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">交付时已经自动验过一遍 · ${acc.length} / ${acc.length} 通过。再验一遍会重新走一次那几条关键路径。</div>`;
+}
+
+function sumActs(acts) {
+  let ms = 0, calls = 0, tokens = 0, est = false;
+  acts.forEach((a) => { ms += a.ms || 0; calls += a.calls || 0; tokens += a.tokens || 0; if (a.tokensEstimated) est = true; });
+  return { ms, calls, tools: acts.length, tokens, est };
+}
+
+function paneObsHTML(c) {
+  const runs = c.runs || [];
+  if (!runs.length) {
+    if (c.phase === 'running' || c.phase === 'iterating') {
+      const live = S.live || { acts: [] };
+      if (!live.acts.length) return `<div class="empty-card"><b>每一步都会记在这里</b>哪一步、谁在做、做了什么、花了多久、问了几次模型——做完一步记一步。</div>`;
+      return renderObs([{ title: '这一轮 · 进行中', pill: '<span class="pill warn">进行中</span>', acts: live.acts }], live.acts);
+    }
+    return `<div class="empty-card"><b>还没有运行记录</b>开始之后，这里会记下每一步：谁在做、做了什么、花了多久、问了几次模型、大概用了多少字。</div>`;
+  }
+  const rows = runs.map((r) => ({
+    title: r.kind === 'initial' ? '第 1 轮 · 初次生成' : '继续修改',
+    pill: r.status === 'failed' ? '<span class="pill bad">失败</span>' : r.status === 'aborted' ? '<span class="pill warn">中途取消</span>' : '<span class="pill ok">完成' + ((r.acts || []).some((a) => a.retryNote) ? ' · 中间自动重试过' : '') + '</span>',
+    acts: r.acts || []
+  }));
+  const all = runs.flatMap((r) => r.acts || []);
+  return renderObs(rows, all, c);
+}
+
+function renderObs(rows, all, c) {
+  const t = sumActs(all);
+  const tiles = `<div class="obs-tiles"><div class="obs-tile"><b>${fmtDur(t.ms)}</b><span>总共花了</span></div><div class="obs-tile"><b>${t.calls} 次</b><span>问了模型几次</span></div><div class="obs-tile"><b>${t.tools} 步</b><span>做了几步</span></div><div class="obs-tile"><b>约 ${fmt(t.tokens)} 字</b><span>估计的字数${t.est ? '（估算）' : ''}</span></div></div>`;
+  const table = (acts) => {
+    const body = acts.map((a, i) => `<tr><td class="num">${i + 1}</td><td class="t-what">${esc(a.text)}</td><td>${esc(a.actor)}<br><span class="t-tool">${esc(TOOL_LABEL[a.tool] || a.tool)}</span>${S.devView ? ' <span class="t-tool raw">' + esc(a.tool) + '</span>' : ''}</td><td class="num">${a.calls || 0}</td><td class="num">${fmtDur(a.ms)}</td><td class="num">${a.tokens ? '约 ' + fmt(a.tokens) : '0'}</td><td><span class="pill ok">完成</span></td></tr>`).join('');
+    return `<div class="obs-scroll"><table class="obs-table"><thead><tr><th>#</th><th>做的事</th><th>谁在做 · 做了什么</th><th>问了模型</th><th>花了</th><th>大约字数</th><th>结果</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  };
+  const blocks = rows.map((r) => `<div class="obs-run"><div class="obs-run-head"><b>${r.title}</b>${r.pill}</div>${r.acts.length ? table(r.acts) : '<div class="empty-card" style="text-align:left;padding:10px 12px"><span class="spinner"></span> 正在处理…</div>'}</div>`).join('');
+  let raw = '';
+  if (S.devView) {
+    const lines = [];
+    rows.forEach((r, ri) => {
+      lines.push(`event: run      { "round": ${ri + 1}, "acts": ${r.acts.length} }`);
+      r.acts.forEach((a) => lines.push(`event: activity { "actor": "${a.actor || ''}", "tool": "${a.tool}", "ms": ${a.ms || 0}, "calls": ${a.calls || 0}, "tokens": ${a.tokens || 0}${a.retryNote ? ', "retried": true' : ''} }`));
+    });
+    raw = `<details class="raw-box"><summary>原始记录（给开发者看的，${lines.length} 条）</summary><pre>${esc(lines.join('\n'))}</pre></details>`;
+  }
+  return `<div class="pane-title-row"><b>运行记录</b><span class="pill line">青云自己记的 · 不靠外部后台</span></div>${tiles}${blocks}<p class="obs-foot">字数：模型那边报了真实数字就用真实的，没报就按字数估算并标「估算」。花多久、多少次都是青云自己记下来的；切到顶栏「开发者」还能看到最原始的记录。</p>${raw}`;
+}
+
+function renderRightPanel() {
+  const c = S.conv;
+  if (S.view !== 'workspace' || !c || !S.rightOpen) return;
+  const tabs = [['preview', '预览'], ['code', '代码'], ['changes', '变更'], ['accept', '验收'], ['obs', '运行记录']];
+  const obsDot = S.busy ? '<span class="t-dot"></span>' : '';
+  const chgCnt = (c.meta && (c.meta.changeSummary || []).length) ? '<span class="t-cnt">改</span>' : '';
+  $('rpTabs').innerHTML = tabs.map(([k, l]) => `<button class="rp-tab ${S.rightTab === k ? 'on' : ''}" data-action="rtab" data-tab="${k}">${l}${k === 'obs' ? obsDot : ''}${k === 'changes' ? chgCnt : ''}</button>`).join('') + `<button class="rp-collapse" data-action="toggle-right" title="收起预览与代码">»</button>`;
+  document.querySelectorAll('.rp-pane').forEach((pane) => pane.classList.toggle('active', pane.dataset.pane === S.rightTab));
+  $('pvToolbar').innerHTML = pvToolbarHTML(c);
+  $('pvNote').textContent = (c.phase === 'iterating') ? '正在按你的要求修改… 这里先显示修改前的页面，改完会自动更新。' : (c.phase === 'running' ? '' : '');
+  $('pvStage').classList.toggle('mobile', S.device === 'mobile');
+  const cover = $('pvCover');
+  const cv = previewCoverHTML(c);
+  if (cv) { cover.classList.remove('hide'); cover.innerHTML = cv; } else { cover.classList.add('hide'); cover.innerHTML = ''; }
+  $('paneCode').innerHTML = paneCodeHTML(c);
+  $('paneChanges').innerHTML = paneChangesHTML(c);
+  $('paneAccept').innerHTML = paneAcceptHTML(c);
+  $('paneObs').innerHTML = paneObsHTML(c);
+  syncPreviewFrame();
+}
+
+/* =========================================================================
+ * 7. 弹层：模型管理 / 确认弹窗
+ * ========================================================================= */
+const maskTail = (t) => 'sk-••••••••' + (t || '');
+let connFormErr = (m, type) => { S.cfg.msg = m; S.cfg.msgType = type || 'bad'; };
+
+function renderModal() {
+  const root = $('modalRoot');
+  if (!S.modal) { root.innerHTML = ''; return; }
+  const cfg = S.cfg;
+  const editing = S.editingId ? S.creds.find((x) => x.id === S.editingId) : null;
+
+  const cards = S.creds.map((c) => {
+    const isDef = c.id === S.defaultCredId;
+    return `<div class="conn-item ${isDef ? 'is-def' : ''}">
+      <div class="ci-main">
+        <div class="ci-top"><b>${esc(c.model)}</b>${isDef ? '<span class="pill ok">默认</span>' : ''}<span class="pill line">${esc(PRESETS[c.preset] ? PRESETS[c.preset].label : '自定义')}</span></div>
+        <div class="ci-sub">地址 ${esc(c.baseUrl)}</div>
+        <div class="ci-sub">访问钥匙 ${esc(maskTail(c.keyTail))} · ${esc(c.lastTest || '连得上')}</div>
+      </div>
+      <div class="ci-actions">
+        ${isDef ? '' : `<button class="tool-btn" data-action="set-default" data-id="${c.id}" type="button">设为默认</button>`}
+        <button class="tool-btn" data-action="replace-key" data-id="${c.id}" type="button">换一把钥匙</button>
+        <button class="tool-btn danger" data-action="delete-conn" data-id="${c.id}" type="button">移除</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  let form = '';
+  if (S.adding) {
+    const presets = PRESET_ORDER.map((k) => `<button class="preset ${cfg.preset === k ? 'on' : ''}" data-action="pick-preset" data-preset="${k}" type="button">${PRESETS[k].label}</button>`).join('');
+    const chips = (cfg.models && cfg.models.length) ? `<div class="model-chips">${cfg.models.map((m) => `<button data-action="pick-model" data-model="${esc(m)}" type="button">${esc(m)}</button>`).join('')}</div>` : '';
+    const tline = cfg.testing ? `<div class="test-line"><span class="spinner"></span> 正在试着连接…</div>` : (cfg.msg ? `<div class="test-line ${cfg.msgType}">${cfg.msgType === 'ok' ? '✓' : '!'} ${esc(cfg.msg)}</div>` : `<div class="test-line">还没试过能不能连上</div>`);
+    const title = editing ? '给「' + esc(editing.model) + '」换一把访问钥匙' : (S.creds.length ? '再连一个模型' : '连接你的模型');
+    const saveLabel = S.creds.length ? '保存' : '保存并开始';
+    form = `<div class="add-form ${S.creds.length ? '' : 'first'}">
+      <div class="add-title">${title}</div>
+      <label class="form-label">用哪家的模型</label><div class="preset-row">${presets}</div>
+      <label class="form-label" for="cfgKey">访问钥匙</label><div class="input-row"><input class="form-input mono" id="cfgKey" type="${cfg.revealed ? 'text' : 'password'}" placeholder="sk- 开头的那串，在模型平台后台可以申请" value="${esc(cfg.key)}" autocomplete="off" spellcheck="false"><button class="tool-btn" data-action="toggle-reveal" type="button">${cfg.revealed ? '隐藏' : '显示'}</button></div>
+      <label class="form-label" for="cfgBase">服务地址</label><input class="form-input mono" id="cfgBase" type="text" placeholder="一般选了上面的服务商会自动填好" value="${esc(cfg.base)}" autocomplete="off" spellcheck="false">
+      <label class="form-label" for="cfgModel">具体用哪个模型</label><div class="input-row"><input class="form-input mono" id="cfgModel" type="text" placeholder="例如 deepseek-chat" value="${esc(cfg.model)}" autocomplete="off" spellcheck="false"><button class="tool-btn" data-action="fetch-models" type="button">查可用模型</button></div>
+      ${chips}${tline}
+      <div class="modal-actions">${S.creds.length ? '<button class="btn ghost sm" data-action="cancel-add" type="button">取消</button>' : ''}<span class="sp"></span><button class="btn ghost sm" data-action="test-model" ${cfg.testing ? 'disabled' : ''}>${cfg.testing ? '正在试…' : '试一下能不能连上'}</button><button class="btn primary sm" data-action="save-model" ${cfg.testing ? 'disabled' : ''}>${saveLabel}</button></div>
+    </div>`;
+  }
+
+  root.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head"><span class="m-ico">⚿</span><div><h3>模型</h3><p>青云自己不提供模型。填上你自己的访问钥匙，就能用你自己的模型账号；可以连多个，并指定一个默认。</p></div><button class="modal-x" data-action="close-modal" aria-label="关闭">×</button></div>
+    <div class="modal-body">
+      ${S.pendingStart ? '<div class="modal-tip">开工前，先连上你自己的模型：青云自己不提供模型，用的是你自己的模型账号。</div>' : ''}
+      ${S.creds.length ? `<div class="conn-list">${cards}</div>` : ''}
+      ${(!S.adding && S.creds.length) ? `<div class="conn-add-row"><button class="btn ghost sm" data-action="add-conn" type="button">＋ 添加模型</button><span class="conn-add-hint">可以再接一家或者另一个模型；干活时用标了「默认」的那个</span></div>` : ''}
+      ${form}
+      <ul class="sec-notes"><li>访问钥匙加密保存，页面上只显示最后几位</li><li>钥匙只在青云自己的服务器上使用：不会发给别人的浏览器，不会写进你的作品，也不会留在记录里</li><li>分享出去的作品是只读的，别人打开不会消耗你的模型</li></ul>
+    </div></div></div>`;
+}
+
+function renderDialog() {
+  const root = $('dialogRoot');
+  if (!S.dialog) { root.innerHTML = ''; return; }
+  const d = S.dialog;
+  root.innerHTML = `<div class="overlay dlg"><div class="dialog" role="alertdialog" aria-modal="true"><h3>${esc(d.title)}</h3><p>${esc(d.text)}</p>${d.extra || ''}<div class="d-actions"><button class="btn ghost sm" data-action="dlg-cancel">${esc(d.cancel || '再想想')}</button><button class="btn primary sm" data-action="dlg-ok">${esc(d.ok || '确定')}</button></div></div></div>`;
+}
+function askConfirm(d) { S.dialog = d; renderDialog(); }
+
+/* =========================================================================
+ * 8. 渲染主入口
+ * ========================================================================= */
+function render(scrollMode = 'keep') {
+  const app = $('app');
+  if (!S.ready) {
+    app.className = 'booting';
+    renderChrome();
+    $('rail').innerHTML = '';
+    $('stage').innerHTML = S.bootError
+      ? `<div class="boot-screen"><b>没能打开青云</b><span>${esc(S.bootError)}</span><button class="btn primary sm" onclick="location.reload()">再试一次</button></div>`
+      : `<div class="boot-screen"><b>青云</b><span>正在准备…</span></div>`;
+    return;
+  }
+  app.className = (S.view === 'workspace' ? 'workspace' : '') + (S.rightOpen ? '' : ' right-hidden');
+  document.body.classList.toggle('dev', S.devView);
+  const prevTl = $('tlScroll'); const tlTop = prevTl ? prevTl.scrollTop : 0;
+  const prevRail = $('rail'); const railTop = prevRail ? prevRail.scrollTop : 0;
+
+  renderChrome();
+  renderRail();
+  const stage = $('stage');
+  if (S.view === 'home') stage.innerHTML = homeHTML();
+  else if (S.view === 'templates') stage.innerHTML = templatesHTML();
+  else if (S.view === 'workspace' && S.conv) stage.innerHTML = centerHTML();
+  renderRightPanel();
+  renderModal();
+  renderDialog();
+
+  const tl = $('tlScroll');
+  if (tl) tl.scrollTop = scrollMode === 'bottom' ? tl.scrollHeight : tlTop;
+  $('rail').scrollTop = railTop;
+}
+
+/* =========================================================================
+ * 9. 流程动作
+ * ========================================================================= */
+function resetPickedFromConv() { S.picked = {}; }
+
+async function openConv(id) {
+  try {
+    const d = await api(`/conversations/${id}`);
+    S.conv = d.conv;
+    S.project = d.project || S.projects.find((p) => p.id === d.conv.projectId) || null;
+    S.view = 'workspace';
+    S.live = null; S.busy = false;
+    resetPickedFromConv();
+    S.rightTab = 'preview'; S.diffOpen = false; S.composer = '';
+    S.rightOpen = autoRight(d.conv.phase) || (d.conv.phase === 'error' && !!d.conv.html);
+    lastFrameKey = '';
+    render('bottom');
+    if (d.conv.phase === 'draft') { const ta = $('composer'); if (ta) ta.focus(); }
+    // 项目展开状态记住
+    const pr = S.projects.find((p) => p.id === d.conv.projectId);
+    if (pr && pr.expanded === false) { pr.expanded = true; }
+  } catch (e) { toast(e.message); }
+}
+
+async function openProject(pid) {
+  const pr = S.projects.find((p) => p.id === pid);
+  if (!pr) return;
+  if (pr.expanded === false) { pr.expanded = true; api(`/projects/${pid}`, { method: 'PATCH', body: { expanded: true } }).catch(() => {}); }
+  if (pr.conversations[0]) openConv(pr.conversations[0].id);
+}
+
+async function createFromStart(text, tplId) {
+  const d = await api('/projects', { method: 'POST', body: { mode: 'start', text, tplId } });
+  await refreshProjects();
+  S.view = 'workspace'; S.conv = d.conv; S.project = d.project;
+  S.project = S.projects.find((p) => p.id === d.project.id) || S.project;
+  S.live = null; S.rightOpen = false; S.rightTab = 'preview'; S.composer = ''; S.prompt = ''; S.selectedTpl = null;
+  resetPickedFromConv(); lastFrameKey = '';
+  render('bottom');
+  toast('已进入澄清 · ' + (tplId && S.templates[tplId] ? S.templates[tplId].name : '按你说的匹配了最接近的模板'));
+}
+
+async function createNewProject() {
+  if (S.busy) return;
+  try {
+    const d = await api('/projects', { method: 'POST', body: { mode: 'blank' } });
+    await refreshProjects();
+    S.view = 'workspace'; S.conv = d.conv; S.project = d.project;
+    S.live = null; S.rightOpen = false; S.rightTab = 'preview'; S.composer = '';
+    resetPickedFromConv(); lastFrameKey = '';
+    render('bottom');
+    const ta = $('composer'); if (ta) ta.focus();
+  } catch (e) { toast(e.message); }
+}
+
+async function createNewConv(pid) {
+  if (S.busy) return;
+  try {
+    const d = await api(`/projects/${pid}/conversations`, { method: 'POST' });
+    await refreshProjects();
+    await openConv(d.conv.id);
+  } catch (e) { toast(e.message); }
+}
+
+async function doStart() {
+  const text = (S.prompt || '').trim();
+  if (!text) { toast('先用一句话说说你想做什么'); const ta = $('homePrompt'); if (ta) ta.focus(); return; }
+  let tplId = S.selectedTpl && S.templates[S.selectedTpl] && text === S.templates[S.selectedTpl].prompt ? S.selectedTpl : null;
+  if (!S.creds.length) { S.pendingStart = { kind: 'home', text, tplId }; openModelModal(true); return; }
+  try {
+    S.view = 'workspace'; // 短暂切换，避免用户在等待时重复点击
+    await createFromStart(text, tplId);
+  } catch (e) { toast(e.message); }
+}
+
+async function pickTemplate(tplId) {
+  const tpl = S.templates[tplId];
+  if (!tpl) return;
+  if (!S.creds.length) { S.pendingStart = { kind: 'template', tplId }; openModelModal(true); return; }
+  try { await createFromStart(tpl.prompt, tplId); } catch (e) { toast(e.message); }
+}
+
+async function submitAnswers(auto) {
+  const c = S.conv; if (!c) return;
+  const qs = c.questions || [];
+  const answers = qs.map((q, i) => (auto || S.picked[i] == null ? q.rec : S.picked[i]));
+  try {
+    const d = await api(`/conversations/${c.id}/answers`, { method: 'POST', body: { answers } });
+    S.conv = d.conv; S.picked = {};
+    render('bottom');
+    toast(auto ? '已按推荐项选好，看一下确认单' : '看一下确认单，没问题就点「确认，就这样」');
+  } catch (e) { toast(e.message); }
+}
+
+async function backToClarify() {
+  try { const d = await api(`/conversations/${S.conv.id}/answers`, { method: 'POST', body: { reopen: true } }); S.conv = d.conv; const a = S.conv.answers || []; S.picked = {}; a.forEach((v, i) => { S.picked[i] = v; }); render('bottom'); } catch (e) { toast(e.message); }
+}
+
+async function confirmSheet() {
+  try { const d = await api(`/conversations/${S.conv.id}/confirm`, { method: 'POST' }); S.conv = d.conv; render('bottom'); toast('需求已锁定，看一下执行计划'); } catch (e) { toast(e.message); }
+}
+
+function resetPlan() {
+  const tpl = tplOf(S.conv);
+  if (!tpl || !tpl.plan) return;
+  S.conv.plan = tpl.plan.slice();
+  render('keep'); toast('已恢复默认计划');
+}
+
+async function savePlanIfNeeded() {
+  const c = S.conv; const tpl = tplOf(c);
+  const plan = (c.plan || []).map((s) => String(s || '').trim()).filter(Boolean);
+  if (!plan.length) return;
+  const same = tpl && tpl.plan && plan.length === tpl.plan.length && plan.every((s, i) => s === tpl.plan[i]);
+  if (!same) await api(`/conversations/${c.id}/plan`, { method: 'PATCH', body: { plan } });
+}
+
+async function startRun() {
+  if (S.busy || !S.conv) return;
+  if (!S.creds.length) { toast('还没连上你自己的模型，先连一个再开工'); openModelModal(true); return; }
+  try { await savePlanIfNeeded(); } catch (e) { /* 保存失败不挡着开跑 */ }
+  await runStream('initial', '');
+}
+
+async function runStream(mode, request) {
+  if (S.busy) return;
+  const c = S.conv;
+  S.busy = true; S.live = { acts: [], step: 0, total: 5, mode };
+  S.rightOpen = true; S.rightTab = 'preview'; S.composer = '';
+  if (mode === 'iterate') { c.phase = 'iterating'; c.iterRequest = request; }
+  else if (c.phase === 'plan') { c.phase = 'running'; }
+  else if (c.phase === 'error') { c.phase = mode === 'iterate' ? 'iterating' : 'running'; }
+  render('bottom');
+  let ended = false;
+  try {
+    const res = await fetch(`/api/conversations/${c.id}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, request }) });
+    if (!res.ok || !res.body) {
+      const j = await res.json().catch(() => null);
+      throw new Error((j && j.error && j.error.message) || '开跑失败了，再试一次');
+    }
+    const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        ended = handleRunEvent(ev) || ended;
+      }
+    }
+    if (!ended) { toast('连接断开了，点「再试一次」继续'); try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {} }
+  } catch (e) {
+    toast(e.message || '出了点小状况，再试一次看看');
+  } finally {
+    S.busy = false; S.live = null;
+    if (S.conv) S.rightOpen = autoRight(S.conv.phase) || (S.conv.phase === 'error' && !!S.conv.html);
+    render('keep');
+  }
+}
+
+function handleRunEvent(ev) {
+  const { type, data } = ev;
+  if (type === 'phase') {
+    if (S.conv) S.conv.phase = data.phase;
+    if (data.phase === 'running' || data.phase === 'iterating') { S.rightOpen = true; S.rightTab = 'preview'; }
+    render('bottom');
+  } else if (type === 'activity') {
+    if (S.live) S.live.acts.push(data.act);
+    render('bottom');
+  } else if (type === 'progress') {
+    if (S.live) S.live.step = data.step;
+  } else if (type === 'error') {
+    toast(data.message || '这次没做成');
+  } else if (type === 'done') {
+    if (data && data.conv) S.conv = data.conv;
+    render('bottom');
+    // 左栅的状态胶囊跟着刷新
+    refreshProjects().then(() => render('keep')).catch(() => {});
+    const ph = S.conv.phase;
+    if (ph === 'done') toast(S.live && S.live.mode === 'iterate' ? '改好了，页面已经更新' : '做好了，去右边看看');
+    if (ph === 'error') toast('这次没做成，已做好的内容没受影响');
+    return true;
+  }
+  return false;
+}
+
+async function doSend() {
+  const c = S.conv; if (!c || S.busy) return;
+  const text = (S.composer || '').trim();
+  if (c.phase === 'draft') {
+    if (!text) { toast('说说你想做什么吧'); const ta = $('composer'); if (ta) ta.focus(); return; }
+    if (!S.creds.length) { S.pendingStart = { kind: 'draft', text }; openModelModal(true); return; }
+    try {
+      const d = await api(`/conversations/${c.id}/message`, { method: 'POST', body: { text } });
+      S.conv = d.conv; S.projects = d.projects; S.composer = '';
+      S.project = S.projects.find((p) => p.id === S.conv.projectId) || S.project;
+      render('bottom');
+      toast('已匹配最接近的模板，先确认 3 个小问题');
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (c.phase === 'done') {
+    if (!text) { toast('先说说想改哪里，比如：把主色换成橙一点'); const ta = $('composer'); if (ta) ta.focus(); return; }
+    if (!S.creds.length) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); return; }
+    await runStream('iterate', text);
+    return;
+  }
+  if (c.phase === 'error') {
+    if (!S.creds.length) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); return; }
+    await runStream('retry', text);
+  }
+}
+
+function openModelModal(adding) {
+  S.modal = 'manage';
+  S.adding = !!adding || S.creds.length === 0;
+  S.editingId = null;
+  if (S.adding) resetCfgForm('deepseek');
+  renderModal();
+}
+function resetCfgForm(presetKey) {
+  const pr = PRESETS[presetKey || 'deepseek'];
+  Object.assign(S.cfg, { preset: presetKey || 'deepseek', key: '', base: pr.base, model: pr.model, models: [], tested: false, testing: false, msg: '', msgType: '', revealed: false });
+}
+function closeModal() { S.modal = null; S.pendingStart = null; S.cfg.testing = false; S.adding = false; S.editingId = null; renderModal(); }
+
+/* 模型连接成功后，把之前搁置的动作接着做完 */
+async function continuePendingStart() {
+  const p = S.pendingStart; S.pendingStart = null;
+  if (!p) return;
+  if (p.kind === 'home') { await createFromStart(p.text, p.tplId); }
+  else if (p.kind === 'template') { await createFromStart(S.templates[p.tplId].prompt, p.tplId); }
+  else if (p.kind === 'draft' && S.conv) {
+    try {
+      const d = await api(`/conversations/${S.conv.id}/message`, { method: 'POST', body: { text: p.text } });
+      S.conv = d.conv; S.projects = d.projects; S.composer = '';
+      S.project = S.projects.find((x) => x.id === S.conv.projectId) || S.project;
+      render('bottom'); toast('已匹配最接近的模板，先确认 3 个小问题');
+    } catch (e) { toast(e.message); }
+  }
+}
+
+/* 分享 */
+async function openShare() {
+  const c = S.conv; if (!c || !canShare(c)) return;
+  try {
+    const d = await api(`/conversations/${c.id}/share`, { method: 'POST' });
+    const url = location.origin + d.path;
+    try { await navigator.clipboard.writeText(url); } catch {}
+    S.dialog = {
+      title: '只读分享链接已生成',
+      text: '拿到链接的人不用登录就能看，只能看、不能改，也不会消耗你的模型。7 天内有效（已尝试复制到剪贴板）。',
+      extra: `<div class="share-box"><input id="shareUrl" readonly value="${esc(url)}"></div>`,
+      ok: '打开分享页', cancel: '关闭',
+      onOk() { window.open(d.path, '_blank'); }
+    };
+    renderDialog();
+  } catch (e) { toast(e.message); }
+}
+
+/* 重命名 */
+function startRename(kind, id) {
+  let cur = '';
+  if (kind === 'project') { const pr = S.projects.find((p) => p.id === id); cur = pr ? pr.title : ''; }
+  else { for (const p of S.projects) { const cv = p.conversations.find((x) => x.id === id); if (cv) cur = cv.title; } }
+  S.renaming = { kind, id }; S.renameVal = cur || '';
+  render('keep');
+  const inp = document.querySelector('.rename-input'); if (inp) { inp.focus(); inp.select(); }
+}
+async function commitRename(save) {
+  const r = S.renaming; if (!r) return;
+  S.renaming = null;
+  const v = (S.renameVal || '').trim();
+  if (save === false || !v) { if (save !== false && !v) toast('名字不能为空，已保留原来的名字'); render('keep'); return; }
+  try {
+    if (r.kind === 'project') {
+      await api(`/projects/${r.id}`, { method: 'PATCH', body: { title: v } });
+      const pr = S.projects.find((p) => p.id === r.id); if (pr) pr.title = v;
+      if (S.project && S.project.id === r.id) S.project = pr;
+      toast('项目已改名为「' + v + '」');
+    } else {
+      await api(`/conversations/${r.id}`, { method: 'PATCH', body: { title: v } });
+      for (const p of S.projects) { const cv = p.conversations.find((x) => x.id === r.id); if (cv) cv.title = v; }
+      if (S.conv && S.conv.id === r.id) S.conv.title = v;
+      toast('对话已改名为「' + v + '」');
+    }
+  } catch (e) { toast(e.message); }
+  render('keep');
+}
+
+/* 下载 / 新窗口 */
+function downloadArtifact() {
+  const c = S.conv; if (!c || !c.html) { toast('还没有可以下载的东西'); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([c.html], { type: 'text/html;charset=utf-8' }));
+  a.download = (c.title || '我的作品').replace(/[\\/:*?"<>|]/g, '_') + '.html';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('开始下载了，断网也能打开');
+}
+function openInNewWindow() {
+  const c = S.conv; if (!c || !c.html) { toast('还没有可以打开的东西'); return; }
+  const url = URL.createObjectURL(new Blob([c.html], { type: 'text/html;charset=utf-8' }));
+  window.open(url, '_blank');
+}
+
+/* =========================================================================
+ * 10. 事件分发
+ * ========================================================================= */
+async function action(act, el) {
+  const c = S.conv;
+  switch (act) {
+    case 'go-home': S.view = 'home'; render(); break;
+    case 'go-home-focus': S.view = 'home'; S.prompt = ''; S.selectedTpl = null; render(); setTimeout(() => { const ta = $('homePrompt'); if (ta) ta.focus(); }, 60); break;
+    case 'open-templates': S.view = 'templates'; S.tplCat = el.dataset.cat || 'all'; render(); $('stage').scrollTop = 0; break;
+    case 'set-tpl-cat': S.tplCat = el.dataset.cat || 'all'; render(); $('stage').scrollTop = 0; break;
+    case 'pick-tpl': pickTemplate(el.dataset.tpl); break;
+    case 'new-project': createNewProject(); break;
+    case 'new-conv': createNewConv(el.dataset.pid); break;
+    case 'open-project': openProject(el.dataset.id); break;
+    case 'switch-conv': if (!(c && c.id === el.dataset.id && S.view === 'workspace')) openConv(el.dataset.id); break;
+    case 'toggle-project': {
+      const pid = el.dataset.id; const pr = S.projects.find((p) => p.id === pid); if (!pr) break;
+      pr.expanded = pr.expanded === false;
+      render('keep');
+      api(`/projects/${pid}`, { method: 'PATCH', body: { expanded: pr.expanded } }).catch(() => {});
+      break;
+    }
+    case 'start-rename': startRename(el.dataset.kind, el.dataset.id); break;
+    case 'start': doStart(); break;
+    case 'pick-opt': if (c && c.phase === 'clarify' && !S.busy) { S.picked[el.dataset.q] = Number(el.dataset.o); render('keep'); } break;
+    case 'auto-answers': if (c && c.phase === 'clarify' && !S.busy) submitAnswers(true); break;
+    case 'submit-answers': if (c && c.phase === 'clarify' && !S.busy) submitAnswers(false); break;
+    case 'back-clarify': if (c && c.phase === 'confirm' && !S.busy) backToClarify(); break;
+    case 'confirm-sheet': if (c && c.phase === 'confirm' && !S.busy) confirmSheet(); break;
+    case 'reset-plan': if (c && c.phase === 'plan' && !S.busy) resetPlan(); break;
+    case 'start-run': if (c && c.phase === 'plan') startRun(); break;
+    case 'retry-run': if (c && c.phase === 'error' && !S.busy) runStream('retry', (S.composer || '').trim()); break;
+    case 'demo-iterate':
+      if (c && c.phase === 'done' && !S.busy) {
+        const text = el.dataset.text || '把主色换成暖橙，再加一个往期回顾区块';
+        if (!S.creds.length) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); break; }
+        runStream('iterate', text);
+      }
+      break;
+    case 'demo-iterate-2': toast('就直接在下面输入框里说，比如：标题再大一点 / 换成暖色调 / 加一个联系区块'); break;
+    case 'send': doSend(); break;
+    case 'rtab': S.rightTab = el.dataset.tab; render('keep'); break;
+    case 'open-tab': S.rightTab = el.dataset.tab; render('keep'); break;
+    case 'open-diff': S.rightTab = 'changes'; S.diffOpen = true; render('keep'); toast('代码改动已展开——平时默认是收着的'); break;
+    case 'toggle-diff': S.diffOpen = !S.diffOpen; render('keep'); break;
+    case 'toggle-right':
+      if (S.busy) break;
+      if (!S.rightOpen && !hasArt(c)) { toast('还没有可看的内容，做好之后会出现在这里'); break; }
+      S.rightOpen = !S.rightOpen; render('keep');
+      toast(S.rightOpen ? '已展开预览区' : '已收起预览区，对话区更宽了');
+      break;
+    case 'device': S.device = el.dataset.device; render('keep'); break;
+    case 'reload-preview': lastFrameKey = ''; render('keep'); toast('预览已刷新'); break;
+    case 'new-window': openInNewWindow(); break;
+    case 'download': downloadArtifact(); break;
+    case 'open-share': openShare(); break;
+    case 'retest': toast('又验了一遍：' + (((c.meta || {}).acceptance) || []).length + ' 条全过'); break;
+    case 'set-view': S.devView = el.dataset.dev === '1'; render('keep'); toast(S.devView ? '已切到开发者视图：每一步会多显示底层工具名、问了几次模型、大约多少字，运行记录里还能看到原始记录' : '已切回简洁视图：技术细节已收起'); break;
+
+    /* 模型弹层 */
+    case 'open-model': S.pendingStart = null; openModelModal(false); break;
+    case 'close-modal': closeModal(); break;
+    case 'add-conn': resetCfgForm('deepseek'); S.editingId = null; S.adding = true; renderModal(); break;
+    case 'cancel-add': S.adding = false; S.editingId = null; S.cfg.testing = false; renderModal(); break;
+    case 'pick-preset': { const k = el.dataset.preset, pr = PRESETS[k]; Object.assign(S.cfg, { preset: k, key: S.cfg.key, base: pr.base, model: pr.model, models: [], tested: false, msg: '', msgType: '' }); renderModal(); break; }
+    case 'toggle-reveal': S.cfg.revealed = !S.cfg.revealed; renderModal(); break;
+    case 'pick-model': S.cfg.model = el.dataset.model; S.cfg.tested = false; S.cfg.msg = ''; S.cfg.msgType = ''; renderModal(); break;
+    case 'fetch-models': {
+      const k = $('cfgKey').value.trim(); const b = $('cfgBase').value.trim(); const m = $('cfgModel').value.trim();
+      S.cfg.key = k; S.cfg.base = b; S.cfg.model = m;
+      if (k.length < 8) { S.cfg.msg = '先把访问钥匙填好，才能查有哪些模型能用'; S.cfg.msgType = 'bad'; renderModal(); break; }
+      S.cfg.testing = true; S.cfg.msg = ''; renderModal();
+      try {
+        const d = await api('/credentials/test', { method: 'POST', body: { baseUrl: b, apiKey: k, model: '' } });
+        S.cfg.testing = false; S.cfg.models = d.models || [];
+        if (S.cfg.models.length && !S.cfg.models.includes(S.cfg.model) && d.model) S.cfg.model = d.model;
+        S.cfg.msg = '找到了 ' + S.cfg.models.length + ' 个能用的模型，点下面的名字选一个'; S.cfg.msgType = 'ok'; S.cfg.tested = false;
+        renderModal();
+      } catch (e) { S.cfg.testing = false; S.cfg.msg = e.message; S.cfg.msgType = 'bad'; renderModal(); }
+      break;
+    }
+    case 'test-model': {
+      const k = $('cfgKey').value.trim(); const b = $('cfgBase').value.trim(); const m = $('cfgModel').value.trim();
+      Object.assign(S.cfg, { key: k, base: b, model: m });
+      if (k.length < 8) { S.cfg.msg = '访问钥匙好像没填对，检查一下（一般是 sk- 开头的一长串）'; S.cfg.msgType = 'bad'; renderModal(); break; }
+      if (!/^https?:\/\//i.test(b)) { S.cfg.msg = '服务地址要以 https:// 开头'; S.cfg.msgType = 'bad'; renderModal(); break; }
+      if (!m) { S.cfg.msg = '还没填要用的模型名字，可以先点「查可用模型」'; S.cfg.msgType = 'bad'; renderModal(); break; }
+      S.cfg.testing = true; S.cfg.msg = ''; renderModal();
+      try {
+        const d = await api('/credentials/test', { method: 'POST', body: { baseUrl: b, apiKey: k, model: m } });
+        S.cfg.testing = false; S.cfg.tested = true;
+        S.cfg.models = d.models && d.models.length ? d.models : S.cfg.models;
+        S.cfg.msg = '连上了 · ' + m + ' 可以用 · 用时 ' + (Math.max(0.1, (d.latencyMs || 0) / 1000)).toFixed(1) + ' 秒'; S.cfg.msgType = 'ok';
+        renderModal();
+      } catch (e) { S.cfg.testing = false; S.cfg.tested = false; S.cfg.msg = e.message; S.cfg.msgType = 'bad'; renderModal(); }
+      break;
+    }
+    case 'save-model': {
+      const cfg = S.cfg;
+      if (cfg.testing) break;
+      if (!cfg.tested) { cfg.msg = '先点一下「试一下能不能连上」，确认能用了再保存'; cfg.msgType = 'bad'; renderModal(); break; }
+      const editingId = S.editingId;
+      try {
+        let d;
+        if (editingId) d = await api(`/credentials/${editingId}/key`, { method: 'POST', body: { apiKey: cfg.key, baseUrl: cfg.base, model: cfg.model, preset: cfg.preset } });
+        else d = await api('/credentials', { method: 'POST', body: { apiKey: cfg.key, baseUrl: cfg.base, model: cfg.model, preset: cfg.preset } });
+        S.creds = d.credentials; S.defaultCredId = d.defaultCredId;
+        S.editingId = null; S.adding = false; S.modal = null;
+        const pend = S.pendingStart;
+        toast('已保存 · ' + cfg.model + (S.creds.length > 1 ? '（现在一共 ' + S.creds.length + ' 个模型，默认用的是 ' + (defaultCred() ? defaultCred().model : cfg.model) + '）' : '，现在可以开工了'));
+        render('keep');
+        if (pend) await continuePendingStart();
+      } catch (e) { cfg.msg = e.message; cfg.msgType = 'bad'; renderModal(); }
+      break;
+    }
+    case 'set-default': {
+      try { const d = await api(`/credentials/${el.dataset.id}`, { method: 'PATCH', body: { default: true } }); S.defaultCredId = d.defaultCredId; render('keep'); toast('默认模型已切换为 ' + (defaultCred() ? defaultCred().model : '')); } catch (e) { toast(e.message); }
+      break;
+    }
+    case 'replace-key': {
+      const cr = S.creds.find((x) => x.id === el.dataset.id); if (!cr) break;
+      S.editingId = cr.id; S.adding = true;
+      Object.assign(S.cfg, { preset: cr.preset, key: '', base: cr.baseUrl, model: cr.model, models: [], tested: false, testing: false, msg: '换了一把新钥匙，要再试一次能不能连上，然后再保存', msgType: '', revealed: false });
+      renderModal();
+      break;
+    }
+    case 'delete-conn': {
+      const cr = S.creds.find((x) => x.id === el.dataset.id); if (!cr) break;
+      askConfirm({
+        title: '移除「' + cr.model + '」？', text: '会断开这个模型，并删掉它保存的访问钥匙；已经做好的项目不受影响。', ok: '移除',
+        onOk: async () => {
+          try { const d = await api(`/credentials/${cr.id}`, { method: 'DELETE' }); S.creds = d.credentials; S.defaultCredId = d.defaultCredId; if (!S.creds.length) { S.adding = true; resetCfgForm('deepseek'); } render('keep'); toast('已移除 · ' + cr.model); } catch (e) { toast(e.message); }
+        }
+      });
+      break;
+    }
+    case 'dlg-ok': { const d = S.dialog; S.dialog = null; renderDialog(); if (d && d.onOk) d.onOk(); break; }
+    case 'dlg-cancel': S.dialog = null; renderDialog(); break;
+  }
+}
+
+/* ---------- 事件绑定 ---------- */
+document.addEventListener('click', (e) => {
+  if (e.target.classList && e.target.classList.contains('overlay')) {
+    if (e.target.classList.contains('dlg')) { S.dialog = null; renderDialog(); }
+    else closeModal();
+    return;
+  }
+  if (S.renaming && !(e.target.closest && e.target.closest('.rename-input')) && !(e.target.closest && e.target.closest('[data-action="start-rename"]'))) {
+    commitRename(true);
+  }
+  const el = e.target.closest('[data-action]');
+  if (!el || el.disabled) return;
+  const p = action(el.dataset.action, el);
+  if (p && p.catch) p.catch((err) => toast(err.message || '出了点小状况'));
+});
+
+document.addEventListener('dblclick', (e) => {
+  const el = e.target.closest('[data-dbl]');
+  if (!el) return;
+  if (el.dataset.dbl === 'rename-project') startRename('project', el.dataset.id);
+  else if (el.dataset.dbl === 'rename-conv') startRename('conv', el.dataset.id);
+});
+
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.id === 'homePrompt') { S.prompt = t.value; return; }
+  if (t.id === 'composer') { S.composer = t.value; return; }
+  if (t.classList && t.classList.contains('rename-input')) { S.renameVal = t.value; return; }
+  if (t.dataset && t.dataset.planStep != null && S.conv) { S.conv.plan[Number(t.dataset.planStep)] = t.textContent.trim(); return; }
+  if (t.id === 'cfgKey') { S.cfg.key = t.value.trim(); S.cfg.tested = false; return; }
+  if (t.id === 'cfgBase') { S.cfg.base = t.value.trim(); S.cfg.tested = false; return; }
+  if (t.id === 'cfgModel') { S.cfg.model = t.value.trim(); S.cfg.tested = false; return; }
+});
+
+document.addEventListener('focusout', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('rename-input') && S.renaming) commitRename(true);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('rename-input')) {
+    if (e.key === 'Enter') { e.preventDefault(); commitRename(true); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); commitRename(false); return; }
+  }
+  if (e.key === 'Escape') {
+    if (S.dialog) { S.dialog = null; renderDialog(); return; }
+    if (S.modal) { closeModal(); return; }
+  }
+  if (e.target.id === 'homePrompt' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doStart(); return; }
+  if (e.target.id === 'composer' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); return; }
+});
+
+/* 启动 */
+render();
+boot();

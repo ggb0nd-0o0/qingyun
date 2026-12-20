@@ -1,0 +1,21 @@
+{
+  "name": "qingyun",
+  "version": "0.1.0",
+  "private": true,
+  "description": "青云 · AI 创作工坊 — 一句话做成网页应用、PPT、文档、表格（BYOK）",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

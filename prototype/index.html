@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>青云 · AI 创作工坊（高保真原型）</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header id="chrome"></header>
+  <div id="stage"></div>
+  <aside id="rightPanel" aria-label="工作区">
+    <div class="rp-tabs" id="rpTabs"></div>
+    <div class="rp-body">
+      <section class="rp-pane" data-pane="preview">
+        <div class="pv-toolbar" id="pvToolbar"></div>
+        <div class="pv-note" id="pvNote"></div>
+        <div class="pv-stage" id="pvStage">
+          <div class="pv-browser">
+            <div class="pv-url">
+              <span class="pv-dots"><i></i><i></i><i></i></span>
+              <span class="pv-addr" id="pvAddr"></span>
+            </div>
+            <div class="pv-viewport">
+              <iframe id="previewFrame" title="生成应用预览" sandbox="allow-scripts"></iframe>
+              <div class="pv-cover" id="pvCover"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="rp-pane" data-pane="code"><div class="pane-inner" id="paneCode"></div></section>
+      <section class="rp-pane" data-pane="changes"><div class="pane-inner" id="paneChanges"></div></section>
+      <section class="rp-pane" data-pane="accept"><div class="pane-inner" id="paneAccept"></div></section>
+      <section class="rp-pane" data-pane="obs"><div class="pane-inner" id="paneObs"></div></section>
+    </div>
+  </aside>
+</div>
+
+<div id="protoNav">
+  <button class="pn-toggle" id="pnToggle" type="button">原型导航</button>
+  <div class="pn-panel" id="pnPanel">
+    <div class="pn-title">页面</div>
+    <div class="pn-grid">
+      <button data-jump="home" type="button">首页</button>
+      <button data-jump="templates" type="button">模板页</button>
+      <button data-jump="share" type="button">只读分享页</button>
+      <button data-jump="model" type="button">模型配置</button>
+    </div>
+    <div class="pn-title">工作台状态</div>
+    <div class="pn-grid">
+      <button data-jump="clarify" type="button">① 澄清提问</button>
+      <button data-jump="confirm" type="button">② 一页确认单</button>
+      <button data-jump="plan" type="button">③ 执行计划</button>
+      <button data-jump="running" type="button">④ 执行中</button>
+      <button data-jump="done" type="button">⑤ 已完成</button>
+      <button data-jump="error" type="button">⑥ 出错与重试</button>
+      <button data-jump="done2" type="button">⑦ 修改完成</button>
+    </div>
+    <div class="pn-foot">仅原型演示用 · 不写入任何真实数据</div>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div id="dialogRoot"></div>
+<div id="toastRoot"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
