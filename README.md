@@ -65,7 +65,7 @@ npm run dev          # 打开 http://localhost:3000
 app/            页面与接口（app/api/…、app/s/[token] 只读分享页）
 lib/            服务端逻辑：templates（22 个模板）、runtime（生成流水线）、llm（模型调用）、store（数据）、crypto、session、flow、guard（安全把关与加固）、ratelimit
 public/         前端：app.html / app.js / styles.css
-docs/           01 功能清单 · 02 原型大纲 · 03 技术方案 · 04 安全调研与设计 · 05 交付说明与路线图 · 06 范围取舍与功能清单 · diagrams/功能清单思维导图
+docs/           01 功能清单 · 02 原型大纲 · 03 技术方案 · 04 安全调研与设计 · 05 交付说明与路线图 · 06 范围取舍与功能清单 · diagrams/功能清单思维导图、操作流程图
 prototype/      高保真原型（静态、演示用）
 ```
 
