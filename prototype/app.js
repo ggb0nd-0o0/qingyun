@@ -609,7 +609,7 @@ function homeHTML() {
     ${noticeHTML()}
     <div class="sec-head"><h2>能做什么</h2><span class="sec-note">四种都能做 · <button class="link" data-action="open-templates" data-cat="all">浏览全部 ${TPL_ORDER.length} 个模板 →</button></span></div>
     <div class="kind-grid">${kinds}</div>
-    <p class="home-foot">青云 · 笔试 Demo 原型 · 生成物由你自带的模型产出 · 演示用，不写入真实数据</p>
+    <p class="home-foot">青云 · Demo 原型 · 生成物由你自带的模型产出 · 演示用，不写入真实数据</p>
   </div>`;
 }
 
