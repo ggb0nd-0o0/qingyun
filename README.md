@@ -59,13 +59,13 @@ npm run dev          # 打开 http://localhost:3000
 - 模型兼容：DeepSeek 官方接口的思考型模型（`deepseek-flash` / `deepseek-v4-pro`）默认「先思考再写正文」，额度设小会把额度全花在思考上、正文为空；青云调用 DeepSeek 官方接口时显式传 `thinking:{type:"disabled"}` 关掉思考，直接要正文（旧模型不认这个参数会自动退回普通请求）。其他服务的思考型模型若出现「空正文 + 长度用尽」，会自动把额度放大 4 倍（上限 32K）再要一次，仍不行就给明确人话提示。
 - 访问钥匙：AES-256-GCM 加密存库，只在服务端解密使用；不进前端、不进日志、不进作品、不进分享。
 - 安全（`lib/guard.js`、`lib/ratelimit.js`）：输入把关（9 类越界请求，大白话说明原因）→ 生成后自动注入 CSP 并静态扫描（外链、外发请求、表单外提、cookie、跳转等）→ 结果写进 `meta.security`，展示在交付卡与验收页；接口限流（单会话 10 分钟 40 轮、首句 60 次/分钟）。依据与边界见 `docs/04-安全调研与设计.md`。
-- 详细设计见 `docs/03-技术方案.md`；产品范围与原型见 `docs/01`、`docs/02`，安全见 `docs/04`，`prototype/` 是可点击的高保真原型（不参与构建）。
+- 详细设计见 `docs/03-技术方案.md`；产品范围与原型见 `docs/01`、`docs/02`，安全见 `docs/04`，交付与路线图见 `docs/05`，动手前的 113 条能力盘点与取舍见 `docs/06-范围取舍与功能清单.md`，`prototype/` 是可点击的高保真原型（不参与构建）。
 
 ```
 app/            页面与接口（app/api/…、app/s/[token] 只读分享页）
 lib/            服务端逻辑：templates（22 个模板）、runtime（生成流水线）、llm（模型调用）、store（数据）、crypto、session、flow、guard（安全把关与加固）、ratelimit
 public/         前端：app.html / app.js / styles.css
-docs/           01 功能清单 · 02 原型大纲 · 03 技术方案 · 04 安全调研与设计
+docs/           01 功能清单 · 02 原型大纲 · 03 技术方案 · 04 安全调研与设计 · 05 交付说明与路线图 · 06 范围取舍与功能清单
 prototype/      高保真原型（静态、演示用）
 ```
 
