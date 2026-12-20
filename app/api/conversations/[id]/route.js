@@ -32,5 +32,9 @@ export const DELETE = handle(async (_req, ctx) => {
   const conv = await store.getConversation(sid, id);
   if (!conv) throw new ApiError(404, 'NOT_FOUND', '这条对话已经找不到了');
   await store.deleteConversation(sid, id);
-  return ok({ deleted: id, projectId: conv.projectId });
+  // 项目下已经没有任何对话了：把这个空项目也一并清掉
+  const projects = await store.listProjects(sid);
+  const pr = projects.find((p) => p.id === conv.projectId);
+  if (pr && !pr.conversations.length) await store.deleteProject(sid, pr.id);
+  return ok({ deleted: id, projectId: conv.projectId, projects: await store.listProjects(sid) });
 });

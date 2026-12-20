@@ -2,7 +2,7 @@ import * as store from '@/lib/store.js';
 import { requireSid } from '@/lib/session.js';
 import { ok, handle, readJson, ApiError } from '@/lib/http.js';
 import { newId } from '@/lib/crypto.js';
-import { createBlankProject, clarifyFromIdea, autoTitle } from '@/lib/flow.js';
+import { createBlankProject, clarifyFromIdea, smartFirstTurn, autoTitle } from '@/lib/flow.js';
 import { TEMPLATES } from '@/lib/templates.js';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +14,7 @@ export const GET = handle(async () => {
 
 // 两种新建方式：
 //  { mode: 'blank' }                     → 左栏「＋ 新建项目」：未命名项目 + 一条空对话，不跳首页
-//  { mode: 'start', text, tplId? }       → 首页/模板页起手：直接进入澄清
+//  { mode: 'start', text, tplId? }       → 首页/模板页起手：直接进入澄清（或模型先回一句）
 export const POST = handle(async (req) => {
   const sid = await requireSid();
   const body = await readJson(req);
@@ -26,16 +26,38 @@ export const POST = handle(async (req) => {
   if (!text) throw new ApiError(400, 'EMPTY', '先用一句话说说你想做什么');
   const tplOverride = body.tplId && TEMPLATES[body.tplId] ? body.tplId : null;
   const now = Date.now();
+  const project = { id: newId('p'), sid, title: '未命名项目', tplId: 'market', kind: 'web', expanded: true, createdAt: now, updatedAt: now };
   const conv = {
-    id: newId('c'), projectId: '', sid, title: autoTitle(text), tplId: 'market', kind: 'web', phase: 'draft', idea: '',
+    id: newId('c'), projectId: project.id, sid, title: '新对话', tplId: 'market', kind: 'web', phase: 'draft', idea: text,
     questions: [], answers: null, plan: [], confirmed: false, html: null, meta: null, runs: [], iterRequest: null, error: null,
     timeLabel: '刚刚', createdAt: now, updatedAt: now
   };
-  const patch = clarifyFromIdea(conv, text, tplOverride);
-  Object.assign(conv, patch);
-  const project = { id: newId('p'), sid, title: autoTitle(text), tplId: conv.tplId, kind: conv.kind, expanded: true, createdAt: now, updatedAt: now };
-  conv.projectId = project.id;
   await store.createProject(project);
   await store.createConversation(conv);
-  return ok({ project, conv });
+
+  // 1) 显式模板 / 关键词命中 → 用模板自带的三问
+  let patch = clarifyFromIdea(conv, text, tplOverride);
+  let smart = null;
+  // 2) 没命中 → 让模型判断：先回一句话（打招呼/闲聊），还是为这个想法量身出 3 个问题
+  if (!patch) {
+    smart = await smartFirstTurn(sid, conv, text);
+    if (smart && smart.questions) {
+      patch = { tplId: null, kind: smart.kind, idea: text, phase: 'clarify', questions: smart.questions, answers: null, plan: [], confirmed: false, html: null, meta: null, runs: [], iterRequest: null, error: null };
+    }
+  }
+  // 3) 模型没给出可用结果（没连上 / 返回看不懂）→ 回退到最接近的通用模板
+  if (!patch && !(smart && smart.reply)) patch = clarifyFromIdea(conv, text, 'market');
+
+  if (smart && smart.reply && !patch) {
+    await store.updateConversation(sid, conv.id, { idea: text, meta: { reply: smart.reply } });
+    return ok({ project, conv: await store.getConversation(sid, conv.id) });
+  }
+
+  const title = (smart && smart.title) || autoTitle(text);
+  patch.title = title;
+  await store.updateConversation(sid, conv.id, patch);
+  const projPatch = { title, kind: patch.kind };
+  if (patch.tplId) projPatch.tplId = patch.tplId;
+  await store.updateProject(sid, project.id, projPatch);
+  return ok({ project: await store.getProject(sid, project.id), conv: await store.getConversation(sid, conv.id) });
 });

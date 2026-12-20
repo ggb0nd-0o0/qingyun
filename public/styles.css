@@ -687,3 +687,7 @@ html, body { height: 100%; overflow: hidden; }
 /* 分享弹窗里的链接框 */
 .share-box { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
 .share-box input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 9px; background: #FFFEFB; color: var(--ink); }
+
+/* 左栏对话行的「删除」小按钮：悬停才出现，避免误触 */
+.rail-edit.del { font-size: 11px; }
+.rail-edit.del:hover { color: var(--red); background: var(--red-soft); }

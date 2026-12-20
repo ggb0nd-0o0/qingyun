@@ -157,7 +157,7 @@ function renderRail() {
         const on = c.id === curId, cRen = isRenaming('conv', c.id);
         h += `<div class="cnode ${on ? 'on' : ''}"><div class="crow">`;
         if (cRen) h += renameInputHTML('conv', c.id);
-        else h += `<button class="chit" data-action="switch-conv" data-id="${c.id}" data-dbl="rename-conv" title="点击进入对话，双击改名"><span class="conv-ico">💬</span><span class="conv-name">${esc(c.title || '新对话')}</span>${on ? '<span class="conv-cur" title="当前对话"></span>' : ''}</button><button class="rail-edit" data-action="start-rename" data-kind="conv" data-id="${c.id}" title="重命名对话" aria-label="重命名对话">✎</button>`;
+        else h += `<button class="chit" data-action="switch-conv" data-id="${c.id}" data-dbl="rename-conv" title="点击进入对话，双击改名"><span class="conv-ico">💬</span><span class="conv-name">${esc(c.title || '新对话')}</span>${on ? '<span class="conv-cur" title="当前对话"></span>' : ''}</button><button class="rail-edit" data-action="start-rename" data-kind="conv" data-id="${c.id}" title="重命名对话" aria-label="重命名对话">✎</button><button class="rail-edit del" data-action="delete-conv" data-id="${c.id}" title="删除这条对话" aria-label="删除这条对话">删</button>`;
         h += '</div></div>';
       });
       h += `<button class="cnew" data-action="new-conv" data-pid="${pr.id}" title="在「${esc(pr.title)}」里再开一条对话">＋ 新对话</button></div>`;
@@ -294,9 +294,9 @@ function confirmCardHTML(c, locked) {
     <div class="card-head"><span class="ico">▤</span><h4>一页确认单</h4><span class="pill ${locked ? 'ok' : 'warn'} sp">${locked ? '已锁定 · 作为后续依据' : '确认后才会动手'}</span></div>
     <h3 style="font-family:var(--serif);font-size:20px;margin:2px 0 8px;letter-spacing:.5px">${esc(title)}</h3>
     <div class="anchor"><div class="a-label">⚿ 你的原话 · 后续每次修改都会带上它</div><div class="a-text">${esc(c.idea)}</div></div>
-    <div class="kv"><span class="k">要做成什么</span><span class="v">${esc(tpl ? tpl.desc : '')}</span></div>
+    <div class="kv"><span class="k">要做成什么</span><span class="v">${esc(tpl ? tpl.desc : kindInfo(c).short)}</span></div>
     ${rows}
-    <div class="kv"><span class="k">这次先不做</span><span class="v">${esc(tpl ? tpl.notDo : '')}</span></div>
+    ${tpl ? `<div class="kv"><span class="k">这次先不做</span><span class="v">${esc(tpl.notDo)}</span></div>` : ''}
     <div class="kv"><span class="k">交付形式</span><span class="v">${esc(kindInfo(c).deliver)} · 不用登录 · 可以下载</span></div>
     ${locked ? '' : `<div class="card-foot"><span class="foot-note">确认后，这几项会作为每一次修改的依据</span><button class="btn ghost sm" data-action="back-clarify" ${S.busy ? 'disabled' : ''}>有要改的</button><button class="btn primary sm" data-action="confirm-sheet" ${S.busy ? 'disabled' : ''}>确认，就这样 ✓</button></div>`}
   </div>`;
@@ -369,7 +369,11 @@ function suggHTML(c) {
 function timelineHTML() {
   const c = S.conv;
   if (!c) return '';
-  if (c.phase === 'draft') return '<div class="tl-inner"></div>';
+  if (c.phase === 'draft') {
+    const reply = c.meta && c.meta.reply;
+    if (!reply) return '<div class="tl-inner"></div>';
+    return `<div class="tl-inner">${bubbleU(c.idea || '')}${aiBlock(`<div class="ai-text">${esc(reply)}</div>`)}</div>`;
+  }
   let h = '';
   h += bubbleU(c.idea || '');
   const runs = c.runs || [];
@@ -700,7 +704,7 @@ async function createFromStart(text, tplId) {
   S.live = null; S.rightOpen = false; S.rightTab = 'preview'; S.composer = ''; S.prompt = ''; S.selectedTpl = null;
   resetPickedFromConv(); lastFrameKey = '';
   render('bottom');
-  toast('已进入澄清 · ' + (tplId && S.templates[tplId] ? S.templates[tplId].name : '按你说的匹配了最接近的模板'));
+  if (S.conv.phase === 'clarify') toast('已进入澄清 · ' + (tplId && S.templates[tplId] ? S.templates[tplId].name : '先确认 3 个小问题'));
 }
 
 async function createNewProject() {
@@ -862,7 +866,7 @@ async function doSend() {
       S.conv = d.conv; S.projects = d.projects; S.composer = '';
       S.project = S.projects.find((p) => p.id === S.conv.projectId) || S.project;
       render('bottom');
-      toast('已匹配最接近的模板，先确认 3 个小问题');
+      if (S.conv.phase === 'clarify') toast('先确认 3 个小问题');
     } catch (e) { toast(e.message); }
     return;
   }
@@ -902,7 +906,7 @@ async function continuePendingStart() {
       const d = await api(`/conversations/${S.conv.id}/message`, { method: 'POST', body: { text: p.text } });
       S.conv = d.conv; S.projects = d.projects; S.composer = '';
       S.project = S.projects.find((x) => x.id === S.conv.projectId) || S.project;
-      render('bottom'); toast('已匹配最接近的模板，先确认 3 个小问题');
+      render('bottom'); if (S.conv.phase === 'clarify') toast('先确认 3 个小问题');
     } catch (e) { toast(e.message); }
   }
 }
@@ -994,6 +998,20 @@ async function action(act, el) {
       break;
     }
     case 'start-rename': startRename(el.dataset.kind, el.dataset.id); break;
+    case 'delete-conv': {
+      const cid = el.dataset.id;
+      let title = ''; for (const pr of S.projects) { const cv = pr.conversations.find((x) => x.id === cid); if (cv) title = cv.title; }
+      if (S.busy && S.conv && S.conv.id === cid) { toast('这条对话正在生成，等它跑完再删'); break; }
+      askConfirm({ title: '删除「' + (title || '这条对话') + '」？', text: '删除后这条对话和它的作品都找不回来（已经分享出去的链接也会失效）。', ok: '删除', onOk: async () => {
+        try {
+          const d = await api('/conversations/' + cid, { method: 'DELETE' });
+          if (d && d.projects) S.projects = d.projects; else await refreshProjects();
+          if (S.conv && S.conv.id === cid) { S.conv = null; S.view = 'home'; }
+          render(); toast('已删除');
+        } catch (e) { toast(e.message); }
+      } });
+      break;
+    }
     case 'start': doStart(); break;
     case 'pick-opt': if (c && c.phase === 'clarify' && !S.busy) { S.picked[el.dataset.q] = Number(el.dataset.o); render('keep'); } break;
     case 'auto-answers': if (c && c.phase === 'clarify' && !S.busy) submitAnswers(true); break;
