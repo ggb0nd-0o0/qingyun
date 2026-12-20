@@ -13,7 +13,7 @@ export const POST = handle(async (req) => {
   if (apiKey.length < 8) throw new ApiError(400, 'BAD_KEY', '访问钥匙好像没填对（一般是 sk- 开头的一长串）');
   if (process.env.QD_TEST_LLM === 'mock') {
     // 仅本地验证用：不联网，直接返回可用模型
-    return ok({ models: ['deepseek-chat', 'deepseek-reasoner'], latencyMs: 600, model: model || 'deepseek-chat', checked: 'models' });
+    return ok({ models: ['deepseek-flash', 'deepseek-v4-pro'], latencyMs: 600, model: model || 'deepseek-flash', checked: 'models' });
   }
   try {
     const { models, latencyMs } = await listModels({ baseUrl, apiKey, timeoutMs: 15000 });
