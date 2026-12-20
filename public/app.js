@@ -370,6 +370,12 @@ function timelineHTML() {
   const c = S.conv;
   if (!c) return '';
   if (c.phase === 'draft') {
+    const chat = (c.meta && Array.isArray(c.meta.chat)) ? c.meta.chat : [];
+    if (chat.length) {
+      let h = '';
+      chat.forEach((m) => { if (m.r === 'u') h += bubbleU(m.c); else h += aiBlock(`<div class="ai-text">${esc(m.c)}</div>`); });
+      return `<div class="tl-inner">${h}</div>`;
+    }
     const reply = c.meta && c.meta.reply;
     if (!reply) return '<div class="tl-inner"></div>';
     return `<div class="tl-inner">${bubbleU(c.idea || '')}${aiBlock(`<div class="ai-text">${esc(reply)}</div>`)}</div>`;

@@ -27,7 +27,7 @@ export const POST = handle(async (req, ctx) => {
   if (!patch && !(smart && smart.reply)) patch = clarifyFromIdea(conv, text, 'market');
 
   if (smart && smart.reply && !patch) {
-    await store.updateConversation(sid, id, { idea: text, meta: { reply: smart.reply } });
+    await store.updateConversation(sid, id, { idea: text, meta: { reply: smart.reply, chat: smart.chat || [] } });
     return ok({ conv: await store.getConversation(sid, id), projects: await store.listProjects(sid) });
   }
 
