@@ -4,9 +4,11 @@
 - 目标：Atoms（DeepWisdom）AI 原生运维开发岗笔试，6–8h 核心闭环 + 延展能力「运行可观测」，交付免注册在线链接。产品名「青云」，副标「AI 创作工坊」；**不只做网页应用**：产物分四种——网页应用 / PPT 演示 / 文档 / 表格。视觉 = Proma 三栏壳 + 豆瓣纸感与绿色。
 - 形态（已定）：单 Next.js 应用 + Neon Postgres + Vercel Hobby（函数上限 300s，SSE 可用）；生成物为单文件 HTML，放 `sandbox="allow-scripts"` iframe 预览。
 - 红线：**平台不内置任何模型**（BYOK，用户自带 OpenAI 兼容 Key，可配多个模型并指定默认）；Key 仅服务端调用、AES-256-GCM 加密存库，绝不进前端、日志、项目数据或 Git；示例项目为真实生成快照，评审无 Key 也能浏览；分享页只读且不触发模型调用。
+- 安全红线：所有用户文本（起手/首句/自选「其他」/修改要求）先过 `lib/guard.js` 的 `checkUserInput`（拒绝时给大白话，反诈/科普等防御性内容放行）；生成或修改的 HTML 一律经 `hardenHtml` 注入 CSP（`default-src 'none'`）后才入库/预览/分享，`meta.security = securitySummary(html)` 展示在验收页；旧数据由 `backfillSecurity` 在 `/api/me` 补齐；接口用 `lib/ratelimit.js` 限流；依据与边界见 `docs/04-安全调研与设计.md`。
 - 文案红线：界面面向所有用户，**不出现技术术语**（统一说：访问钥匙 / 服务地址 / 安全预览 / 大约多少字 / 做了几步）；英文工具名只在「开发者」视图显示。对照表见 `docs/02` 第三节。
 - 不做（Demo 范围外）：云沙箱执行命令/终端、真部署/支付/OAuth、多租户 RBAC、计费积分、常驻异步任务（Vercel Hobby 无常驻进程）。
-- 目录：`docs/` 设计文档（01-功能清单定稿、02-原型大纲、03-技术方案）；`prototype/` 高保真静态原型（不参与构建，右下角「原型导航」可跳 11 个页面/状态）；**应用代码在仓库根**：`app/api/*` 接口、`app/s/[token]` 只读分享页、`lib/` 服务端逻辑（runtime / llm / store / crypto / session / flow / templates / sample / mock）、`public/` 免构建前端（app.html + app.js + styles.css，`/` 重定向到 `/app.html`）。
+- 目录：`docs/` 设计文档（01-功能清单定稿、02-原型大纲、03-技术方案、04-安全调研与设计）；`prototype/` 高保真静态原型（不参与构建，右下角「原型导航」可跳 11 个页面/状态）；**应用代码在仓库根**：`app/api/*` 接口、`app/s/[token]` 只读分享页、`lib/` 服务端逻辑（runtime / llm / store / crypto / session / flow / templates / sample / mock / guard / ratelimit）、`public/` 免构建前端（app.html + app.js + styles.css，`/` 重定向到 `/app.html`）。
+- 对话前端约定：澄清题答案可以是选项下标（数字）或用户自填文字（≤60 字字符串），一律用 `answerText(q, v)` 取值；整条时间线（原话/确认单/计划/每轮执行/交付）都留在 `timelineHTML` 里，刷新后由 `qd_last_conv` 回到原对话。
 - 原型形态：顶栏只有 首页 / 模板；**没有独立的「我的项目」页面，项目就在左栏**；首页无「示例作品/大家做了什么」，只有 Hero + 模型提示 + 四种产物入口；模板是独立页面 `/templates`（22 个实例模板，按四种类型筛选：网页应用 6 / PPT 演示 6 / 文档 5 / 表格 5）；左栏 = ＋新建项目 + **项目 → 对话**（项目可折叠、点击对话切换、可＋新对话、项目与对话都可就地重命名）；**不做版本历史**（修改直接覆盖当前产物，旧页面不留）；顶部无步骤条；左栏新建项目不跳首页、不做引导（只给输入框）；右栏无产物时整块不显示，有产物后可收起，收起后顶栏出现「展开预览 ▸」；「简洁 / 开发者」视图切换。
 - 原型只为模板「活动报名页」（market）内置可交互产物与迭代演示；其余 21 个模板只演示起手→澄清→确认→计划→通用交付。
 - 详细决策见 `memory/atoms-demo.md`（工作区 memory，经 MEMORY.md 索引）。

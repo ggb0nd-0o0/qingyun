@@ -691,3 +691,28 @@ html, body { height: 100%; overflow: hidden; }
 /* 左栏对话行的「删除」小按钮：悬停才出现，避免误触 */
 .rail-edit.del { font-size: 11px; }
 .rail-edit.del:hover { color: var(--red); background: var(--red-soft); }
+
+/* ---------- 澄清题：每题多一栏「其他」自填 ---------- */
+.opt-custom { display: flex; align-items: center; gap: 7px; margin-top: 7px; }
+.opt-custom .oc-label { font-size: 12px; color: var(--muted); flex: none; }
+.opt-input { flex: 1; min-width: 0; max-width: 360px; border: 1px dashed var(--line-2); background: transparent; border-radius: 999px; padding: 4px 12px; font: 12.5px/1.5 var(--sans); color: var(--ink); outline: none; transition: .15s; }
+.opt-input::placeholder { color: #ABA493; }
+.opt-input:hover { border-color: var(--green-line); }
+.opt-input:focus { border-style: solid; border-color: var(--green); background: #FFFEFB; box-shadow: 0 0 0 3px rgba(47, 122, 79, .1); }
+.opt-custom.has .oc-label { color: var(--green-deep); font-weight: 600; }
+.opt-custom.has .opt-input { border-style: solid; border-color: var(--green); background: var(--green-soft); color: var(--green-deep); font-weight: 600; }
+
+/* ---------- 只读的计划（回顾时保留在对话里） ---------- */
+.plan-card .plan-step .p-text { cursor: default; }
+.plan-card .plan-step.done .p-text { color: var(--ink-2); }
+
+/* ---------- 验收页里的安全检查卡片 ---------- */
+.safe-card { margin-top: 14px; background: var(--card-2); border: 1px solid var(--line); border-radius: 13px; padding: 12px 14px; }
+.safe-head { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; }
+.safe-head b { font-size: 13.5px; }
+.safe-ico { width: 22px; height: 22px; border-radius: 7px; background: var(--green-soft); color: var(--green-deep); display: grid; place-items: center; font-size: 12px; }
+.safe-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+.safe-list li { font-size: 12.5px; color: var(--ink-2); line-height: 1.65; }
+.safe-list li b { color: var(--ink); font-weight: 600; }
+.safe-list li.warn { color: var(--amber-deep); }
+.safe-mid { margin-top: 7px; font-size: 12px; color: var(--amber-deep); line-height: 1.6; }

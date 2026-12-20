@@ -103,6 +103,12 @@ async function boot() {
     S.projects = me.projects; S.creds = me.credentials; S.defaultCredId = me.defaultCredId;
     S.ready = true; S.bootError = null;
     render();
+    // 刷新后回到刚才那条对话：前面的原话、选择、确认单、计划和交付记录都还在
+    try {
+      const last = localStorage.getItem('qd_last_conv');
+      const exists = last && S.projects.some((p) => (p.conversations || []).some((c) => c.id === last));
+      if (exists) openConv(last);
+    } catch {}
   } catch (e) {
     S.bootError = e.message || '加载失败';
     render();
@@ -266,18 +272,28 @@ function actsHTML(acts) {
   return '<div class="acts">' + acts.map((a) => actHTML(a)).join('') + '</div>';
 }
 
+/** 一道题最后选了什么：选项文字，或者用户自己写的那段 */
+function answerText(q, v) {
+  if (typeof v === 'string' && v.trim()) return v.trim();
+  const opts = (q && q.opts) || [];
+  return opts[v != null && opts[v] != null ? v : (q ? q.rec : 0)] || '';
+}
+
 function clarifyCardHTML(c) {
   const qs = c.questions || [];
   const picked = S.picked || {};
   const body = qs.map((q, qi) => {
-    const opts = q.opts.map((o, oi) => `<button class="opt ${picked[qi] === oi ? 'sel' : ''}" data-action="pick-opt" data-q="${qi}" data-o="${oi}">${esc(o)}${oi === q.rec ? ' <span class="star">★ 推荐</span>' : ''}</button>`).join('');
-    return `<div class="q"><div class="q-title"><span class="q-no">${qi + 1}</span>${esc(q.q)}</div><div class="opts">${opts}</div></div>`;
+    const cur = picked[qi];
+    const custom = typeof cur === 'string' ? cur : '';
+    const opts = q.opts.map((o, oi) => `<button class="opt ${cur === oi ? 'sel' : ''}" data-action="pick-opt" data-q="${qi}" data-o="${oi}">${esc(o)}${oi === q.rec ? ' <span class="star">★ 推荐</span>' : ''}</button>`).join('');
+    return `<div class="q"><div class="q-title"><span class="q-no">${qi + 1}</span>${esc(q.q)}</div><div class="opts">${opts}</div>
+      <div class="opt-custom ${custom ? 'has' : ''}"><span class="oc-label">其他</span><input class="opt-input" type="text" data-opt-input="${qi}" maxlength="40" placeholder="都不合适？自己写一个…" value="${esc(custom)}" autocomplete="off" ${S.busy ? 'disabled' : ''}></div></div>`;
   }).join('');
-  const answered = Object.keys(picked).length;
+  const answered = qs.filter((q, i) => picked[i] != null).length;
   const dis = S.busy ? 'disabled' : '';
   return `<div class="card">
     <div class="card-head"><span class="ico">?</span><h4>需要你拍板的 ${qs.length} 个小问题</h4><span class="pill ok sp">约 20 秒</span></div>
-    <div class="card-sub">都不难，点一下就行。拿不准的，点「你来定」会按推荐项来。</div>
+    <div class="card-sub">点一下选项就行；觉得选项都不合适，可以在「其他」里自己写。拿不准的，点「你来定」会按推荐项来。</div>
     ${body}
     <div class="card-foot"><span class="foot-note">已选 ${answered} / ${qs.length} 题</span><button class="btn ghost sm" data-action="auto-answers" ${dis}>你来定，直接开始</button><button class="btn primary sm" data-action="submit-answers" ${dis}>就按这个来 →</button></div>
   </div>`;
@@ -287,13 +303,14 @@ const shortQ = (q) => String(q || '').replace(/[？?]$/, '');
 function confirmCardHTML(c, locked) {
   const tpl = tplOf(c);
   const qs = c.questions || [], ans = c.answers || [];
-  const rows = qs.map((q, i) => `<div class="kv"><span class="k">${esc(shortQ(q.q))}</span><span class="v">${esc(q.opts[ans[i] != null ? ans[i] : q.rec])}</span></div>`).join('');
+  const rows = qs.map((q, i) => `<div class="kv"><span class="k">${esc(shortQ(q.q))}</span><span class="v">${esc(answerText(q, ans[i]))}${typeof ans[i] === 'string' ? ' <span class="pill line">自己写的</span>' : ''}</span></div>`).join('');
   const title = (tpl && tpl.title) || shortQ(c.title);
+  const fromChat = !!(c.meta && Array.isArray(c.meta.chat) && c.meta.chat.length);
   return `<div class="card confirm-wrap">
     ${locked ? '<div class="stamp">已确认</div>' : ''}
     <div class="card-head"><span class="ico">▤</span><h4>一页确认单</h4><span class="pill ${locked ? 'ok' : 'warn'} sp">${locked ? '已锁定 · 作为后续依据' : '确认后才会动手'}</span></div>
     <h3 style="font-family:var(--serif);font-size:20px;margin:2px 0 8px;letter-spacing:.5px">${esc(title)}</h3>
-    <div class="anchor"><div class="a-label">⚿ 你的原话 · 后续每次修改都会带上它</div><div class="a-text">${esc(c.idea)}</div></div>
+    <div class="anchor"><div class="a-label">⚿ ${fromChat ? '你要做的（从对话里整理出来的）' : '你的原话'} · 后续每次修改都会带上它</div><div class="a-text">${esc(c.idea)}</div></div>
     <div class="kv"><span class="k">要做成什么</span><span class="v">${esc(tpl ? tpl.desc : kindInfo(c).short)}</span></div>
     ${rows}
     ${tpl ? `<div class="kv"><span class="k">这次先不做</span><span class="v">${esc(tpl.notDo)}</span></div>` : ''}
@@ -302,7 +319,11 @@ function confirmCardHTML(c, locked) {
   </div>`;
 }
 
-function planCardHTML(c) {
+function planCardHTML(c, readonly) {
+  if (readonly) {
+    const roSteps = (c.plan || []).map((s) => `<div class="plan-step done"><span class="num">✓</span><span class="p-text">${esc(s)}</span></div>`).join('');
+    return `<div class="card plan-card"><div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill ok sp">当时确认的</span></div>${roSteps}</div>`;
+  }
   const steps = (c.plan || []).map((s, i) => `<div class="plan-step"><span class="num">${i + 1}</span><span class="p-text" contenteditable="${S.busy ? 'false' : 'true'}" data-plan-step="${i}" spellcheck="false">${esc(s)}</span><span class="p-pen">✎</span></div>`).join('');
   return `<div class="card plan-card">
     <div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill warn sp">可改</span></div>
@@ -330,7 +351,7 @@ function deliverCardHTML(c) {
   return `<div class="deliver">
     <div class="deliver-top"><span class="glyph" style="background:${K.accent}">${K.glyph}</span><div><div class="d-kicker">交付卡</div><h4>${esc(c.title || '我的作品')}</h4></div><span class="pill ok">${(meta.changeSummary && meta.changeSummary.length) ? '已更新' : '已保存'}</span></div>
     <p>${esc((tplOf(c) && tplOf(c).desc) || K.label)}</p>
-    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>1 个文件${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span><span>可下载</span></div>
+    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>1 个文件${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span>${meta.security ? `<span>${meta.security.ok ? '安全检查通过' : '已加安全策略'}</span>` : ''}<span>可下载</span></div>
     <div class="deliver-actions"><button class="btn primary sm" data-action="open-tab" data-tab="preview">打开预览</button><button class="btn ghost sm" data-action="open-tab" data-tab="accept">看验收清单</button><button class="btn ghost sm" data-action="download">下载文件</button></div>
   </div>`;
 }
@@ -369,8 +390,8 @@ function suggHTML(c) {
 function timelineHTML() {
   const c = S.conv;
   if (!c) return '';
+  const chat = (c.meta && Array.isArray(c.meta.chat)) ? c.meta.chat : [];
   if (c.phase === 'draft') {
-    const chat = (c.meta && Array.isArray(c.meta.chat)) ? c.meta.chat : [];
     if (chat.length) {
       let h = '';
       chat.forEach((m) => { if (m.r === 'u') h += bubbleU(m.c); else h += aiBlock(`<div class="ai-text">${esc(m.c)}</div>`); });
@@ -380,22 +401,46 @@ function timelineHTML() {
     if (!reply) return '<div class="tl-inner"></div>';
     return `<div class="tl-inner">${bubbleU(c.idea || '')}${aiBlock(`<div class="ai-text">${esc(reply)}</div>`)}</div>`;
   }
+
+  // 一整条对话从头到尾都留在上面：原话（或之前的聊天）→ 三问与选择 → 确认单 → 计划 → 每一步 → 交付
   let h = '';
-  h += bubbleU(c.idea || '');
+  if (chat.length) chat.forEach((m) => { h += m.r === 'u' ? bubbleU(m.c) : aiBlock(`<div class="ai-text">${esc(m.c)}</div>`); });
+  else h += bubbleU(c.idea || '');
+
+  const started = ['plan', 'running', 'iterating', 'done', 'error'].includes(c.phase);
+  const running = ['running', 'iterating', 'done', 'error'].includes(c.phase);
+  const qs = c.questions || [];
+
+  // 1) 澄清：还没答 → 可选题卡；答过了 → 收在确认单里回看
+  if (c.phase === 'clarify') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">好主意，动工之前我想先和你确认 ${qs.length || 3} 件小事——都是点一下就能选的问题；觉得选项不合适，可以在「其他」里自己写。拿不准的，直接点「你来定」。</div>` + clarifyCardHTML(c), '先问三件事');
+  }
+
+  // 2) 一页确认单：确认中可改；确认后锁定，一直留在记录里
+  if (c.phase === 'confirm') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，我把你的想法和刚才的选择整理成了一页确认单。你确认之后我才开始动手。</div>` + confirmCardHTML(c, false), '整理成确认单');
+  } else if (started) {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">动工前先整理了一页确认单，你确认后锁定了下面这些：</div>` + confirmCardHTML(c, true), '一页确认单');
+  }
+
+  // 3) 执行计划：计划阶段可改；开始后只读保留
+  if (c.phase === 'plan') {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">确认单已锁定，它会跟着这条对话一直保留。下面是我准备怎么干——点任意一步的文字就能改，改完再开始。</div>` + planCardHTML(c, false), '排了一个计划');
+  } else if (running && (c.plan || []).length) {
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">${started ? '这是当时确认的执行计划：' : ''}</div>` + planCardHTML(c, true), '执行计划');
+  }
+
+  // 4) 执行过程与交付
   const runs = c.runs || [];
   const firstRun = runs.find((r) => r.kind === 'initial');
-  const firstBlock = (firstRun ? actsHTML(firstRun.acts) : '') + (c.html ? deliverCardHTML(c) : '');
-  if (c.phase === 'clarify') {
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">好主意，动工之前我想先和你确认 3 件小事——都是点一下就能选的问题。拿不准的，直接点「你来定」。</div>` + clarifyCardHTML(c), '先问三件事');
-  } else if (c.phase === 'confirm') {
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，我把你的想法和刚才的选择整理成了一页确认单。你确认之后我才开始动手。</div>` + confirmCardHTML(c, false), '整理成确认单');
-  } else if (c.phase === 'plan') {
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">确认单已锁定，它会跟着这条对话一直保留。下面是我准备怎么干——点任意一步的文字就能改，改完再开始。</div>` + confirmCardHTML(c, true) + '<div style="height:10px"></div>' + planCardHTML(c), '排了一个计划');
-  } else if (c.phase === 'running') {
+  const firstActs = firstRun ? actsHTML(firstRun.acts) : '';
+  const firstDoneText = '第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。';
+
+  if (c.phase === 'running') {
     const live = S.live || { acts: [], step: 0 };
     h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">开始执行。这一步你什么都不用做，去忙别的也可以；每做完一件事都会记在下面。</div>` + progressCard(live.step) + actsHTML(live.acts) + thinking(), '开始动手');
   } else if (c.phase === 'done') {
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。</div>` + firstBlock, '第一版交付');
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">${firstDoneText}</div>` + firstActs + (c.html ? deliverCardHTML(c) : ''), '第一版交付');
     const lastIter = runs.filter((r) => r.kind === 'iterate').slice(-1)[0];
     if (lastIter && (c.meta && (c.meta.changeSummary || []).length)) {
       h += bubbleU(c.iterRequest || '');
@@ -404,13 +449,17 @@ function timelineHTML() {
     h += suggHTML(c);
   } else if (c.phase === 'iterating') {
     const live = S.live || { acts: [] };
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。</div>` + firstBlock, '第一版交付');
+    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">${firstDoneText}</div>` + firstActs + (c.html ? deliverCardHTML(c) : ''), '第一版交付');
     h += bubbleU(c.iterRequest || '');
     h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，只改你说的那两处，其余保持不动。</div>` + actsHTML(live.acts) + thinking(), '继续修改');
   } else if (c.phase === 'error') {
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">第一版做好了，右边可以直接点着试；想改哪里，在下面接着说就行。</div>` + firstBlock, '第一版交付');
-    if (c.iterRequest) h += bubbleU(c.iterRequest);
-    h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，我来改。</div>` + errorCardHTML(c), '这次没能做完');
+    if (c.html) {
+      h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">${firstDoneText}</div>` + firstActs + deliverCardHTML(c), '第一版交付');
+      if (c.iterRequest) h += bubbleU(c.iterRequest);
+      h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">收到，我来改。</div>` + errorCardHTML(c), '这次没能做完');
+    } else {
+      h += aiBlock(`<div class="ai-text" style="margin-bottom:8px">开始执行。</div>` + errorCardHTML(c), '这次没能做完');
+    }
   }
   return `<div class="tl-inner">${h}</div>`;
 }
@@ -503,7 +552,14 @@ function paneAcceptHTML(c) {
   const acc = ((c.meta || {}).acceptance) || [];
   if (!acc.length) return `<div class="empty-card"><b>验收清单会在交付时自动生成</b>每一条都用「你可以这样点一遍」写成，不看代码也能自己确认做得对不对。</div>`;
   const items = acc.map((a) => `<div class="acc-item"><span class="acc-check">✓</span><div class="a-main"><div class="a-t">${esc(a.t)}</div><div class="a-h">${esc(a.h)}</div></div><span class="pill ok">通过</span></div>`).join('');
-  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">交付时已经自动验过一遍 · ${acc.length} / ${acc.length} 通过。再验一遍会重新走一次那几条关键路径。</div>`;
+  const sec = (c.meta || {}).security;
+  let secHTML = '';
+  if (sec) {
+    const rows = (sec.items || []).map((it) => `<li class="${it.ok ? '' : 'warn'}"><b>${esc(it.t)}</b>：${esc(it.h)}</li>`).join('');
+    const mids = (sec.risks || []).filter((r) => r.level === 'mid');
+    secHTML = `<div class="safe-card"><div class="safe-head"><span class="safe-ico">⛨</span><b>安全检查</b><span class="pill ${sec.ok ? 'ok' : 'warn'}" style="margin-left:auto">${sec.ok ? '通过' : '已拦截风险'}</span></div><ul class="safe-list">${rows}</ul>${mids.length ? `<div class="safe-mid">额外留意：${mids.map((r) => esc(r.text)).join('；')}。</div>` : ''}</div>`;
+  }
+  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">交付时已经自动验过一遍 · ${acc.length} / ${acc.length} 通过。再验一遍会重新走一次那几条关键路径。</div>${secHTML}`;
 }
 
 function sumActs(acts) {
@@ -680,6 +736,7 @@ async function openConv(id) {
   try {
     const d = await api(`/conversations/${id}`);
     S.conv = d.conv;
+    try { localStorage.setItem('qd_last_conv', id); } catch {}
     S.project = d.project || S.projects.find((p) => p.id === d.conv.projectId) || null;
     S.view = 'workspace';
     S.live = null; S.busy = false;
@@ -798,6 +855,7 @@ async function startRun() {
 async function runStream(mode, request) {
   if (S.busy) return;
   const c = S.conv;
+  const prev = { phase: c.phase, iterRequest: c.iterRequest };
   S.busy = true; S.live = { acts: [], step: 0, total: 5, mode };
   S.rightOpen = true; S.rightTab = 'preview'; S.composer = '';
   if (mode === 'iterate') { c.phase = 'iterating'; c.iterRequest = request; }
@@ -828,6 +886,11 @@ async function runStream(mode, request) {
     if (!ended) { toast('连接断开了，点「再试一次」继续'); try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {} }
   } catch (e) {
     toast(e.message || '出了点小状况，再试一次看看');
+    // 请求被拦下或没发出去：把界面恢复到开跑前的样子，把刚才写的要求退回输入框方便改
+    try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {
+      c.phase = prev.phase; c.iterRequest = prev.iterRequest;
+    }
+    if (mode === 'iterate' && request) S.composer = request;
   } finally {
     S.busy = false; S.live = null;
     if (S.conv) S.rightOpen = autoRight(S.conv.phase) || (S.conv.phase === 'error' && !!S.conv.html);
@@ -1163,6 +1226,21 @@ document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.id === 'homePrompt') { S.prompt = t.value; return; }
   if (t.id === 'composer') { S.composer = t.value; return; }
+  // 澄清题里的「其他」输入：填了字就算选了这项（自己写的内容），选项的选中态跟着取消
+  if (t.classList && t.classList.contains('opt-input')) {
+    const qi = Number(t.dataset.optInput);
+    const v = t.value.replace(/\s+/g, ' ').trim();
+    if (v) S.picked[qi] = v; else delete S.picked[qi];
+    const q = t.closest('.q');
+    if (q) {
+      q.querySelectorAll('.opt.sel').forEach((b) => b.classList.remove('sel'));
+      const wrap = t.closest('.opt-custom'); if (wrap) wrap.classList.toggle('has', !!v);
+    }
+    const card = t.closest('.card');
+    const foot = card && card.querySelector('.foot-note');
+    if (foot) foot.textContent = '已选 ' + Object.keys(S.picked).length + ' / ' + (((S.conv && S.conv.questions) || []).length) + ' 题';
+    return;
+  }
   if (t.classList && t.classList.contains('rename-input')) { S.renameVal = t.value; return; }
   if (t.dataset && t.dataset.planStep != null && S.conv) { S.conv.plan[Number(t.dataset.planStep)] = t.textContent.trim(); return; }
   if (t.id === 'cfgKey') { S.cfg.key = t.value.trim(); S.cfg.tested = false; return; }

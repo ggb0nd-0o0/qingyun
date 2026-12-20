@@ -3,6 +3,8 @@ import { requireSid } from '@/lib/session.js';
 import { readJson } from '@/lib/http.js';
 import { getDefaultCredential } from '@/lib/flow.js';
 import { executeRun } from '@/lib/runtime.js';
+import { checkUserInput } from '@/lib/guard.js';
+import { rateLimit } from '@/lib/ratelimit.js';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -39,6 +41,15 @@ export async function POST(req, ctx) {
     }
   }
   if (mode === 'iterate' && !request) return bad(400, 'EMPTY', '先说说你想改哪里');
+
+  // 安全把关：修改要求也要过一遍内容检查
+  if (request) {
+    const g = checkUserInput(request);
+    if (!g.ok) return bad(400, 'UNSAFE', g.message);
+  }
+  // 防刷：一个会话 10 分钟内最多启动 40 轮
+  const rl = rateLimit('run:' + sid, 40, 10 * 60 * 1000);
+  if (!rl.ok) return bad(429, 'TOO_MANY', rl.message);
 
   const cred = await getDefaultCredential(sid);
   if (!cred) return bad(400, 'NO_CRED', '还没连上你自己的模型，先连一个再开工');

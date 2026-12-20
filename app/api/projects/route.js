@@ -3,6 +3,8 @@ import { requireSid } from '@/lib/session.js';
 import { ok, handle, readJson, ApiError } from '@/lib/http.js';
 import { newId } from '@/lib/crypto.js';
 import { createBlankProject, clarifyFromIdea, smartFirstTurn, autoTitle } from '@/lib/flow.js';
+import { checkUserInput } from '@/lib/guard.js';
+import { rateLimit } from '@/lib/ratelimit.js';
 import { TEMPLATES } from '@/lib/templates.js';
 
 export const dynamic = 'force-dynamic';
@@ -24,6 +26,10 @@ export const POST = handle(async (req) => {
   }
   const text = String(body.text || '').trim();
   if (!text) throw new ApiError(400, 'EMPTY', '先用一句话说说你想做什么');
+  const guard = checkUserInput(text);
+  if (!guard.ok) throw new ApiError(400, 'UNSAFE', guard.message);
+  const rl = rateLimit('msg:' + sid, 60, 60 * 1000);
+  if (!rl.ok) throw new ApiError(429, 'TOO_MANY', rl.message);
   const tplOverride = body.tplId && TEMPLATES[body.tplId] ? body.tplId : null;
   const now = Date.now();
   const project = { id: newId('p'), sid, title: '未命名项目', tplId: 'market', kind: 'web', expanded: true, createdAt: now, updatedAt: now };
@@ -42,7 +48,7 @@ export const POST = handle(async (req) => {
   if (!patch) {
     smart = await smartFirstTurn(sid, conv, text);
     if (smart && smart.questions) {
-      patch = { tplId: null, kind: smart.kind, idea: text, phase: 'clarify', questions: smart.questions, answers: null, plan: [], confirmed: false, html: null, meta: null, runs: [], iterRequest: null, error: null };
+      patch = { tplId: null, kind: smart.kind, idea: smart.need || text, phase: 'clarify', questions: smart.questions, answers: null, plan: [], confirmed: false, html: null, meta: { chat: smart.chat || [] }, runs: [], iterRequest: null, error: null };
     }
   }
   // 3) 模型没给出可用结果（没连上 / 返回看不懂）→ 回退到最接近的通用模板
@@ -53,7 +59,7 @@ export const POST = handle(async (req) => {
     return ok({ project, conv: await store.getConversation(sid, conv.id) });
   }
 
-  const title = (smart && smart.title) || autoTitle(text);
+  const title = (smart && smart.title) || autoTitle(patch.idea || text);
   patch.title = title;
   await store.updateConversation(sid, conv.id, patch);
   const projPatch = { title, kind: patch.kind };
