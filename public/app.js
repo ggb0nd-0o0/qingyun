@@ -54,7 +54,7 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
   if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
   let res;
-  try { res = await fetch('/api' + path, init); } catch { throw new Error('连不上服务，检查一下网络再试'); }
+  try { res = await fetch('/api' + path, init); } catch { throw new Error('连接不上服务了：可能是本地开发服务（或网络）断了，刷新页面后再试'); }
   let json = null;
   try { json = await res.json(); } catch {}
   if (!res.ok || !json || !json.ok) {
@@ -324,14 +324,18 @@ function planCardHTML(c, readonly) {
     const roSteps = (c.plan || []).map((s) => `<div class="plan-step done"><span class="num">✓</span><span class="p-text">${esc(s)}</span></div>`).join('');
     return `<div class="card plan-card"><div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill ok sp">当时确认的</span></div>${roSteps}</div>`;
   }
-  const steps = (c.plan || []).map((s, i) => `<div class="plan-step"><span class="num">${i + 1}</span><span class="p-text" contenteditable="${S.busy ? 'false' : 'true'}" data-plan-step="${i}" spellcheck="false">${esc(s)}</span><span class="p-pen">✎</span></div>`).join('');
+  const plan = c.plan || [];
+  const canEdit = !S.busy;
+  const steps = plan.map((s, i) => `<div class="plan-step"><span class="num">${i + 1}</span><span class="p-text" contenteditable="${canEdit ? 'true' : 'false'}" data-plan-step="${i}" data-placeholder="写你想加的一步…" spellcheck="false">${esc(s)}</span><span class="p-pen">✎</span>${canEdit && plan.length > 1 ? `<button class="p-del" data-action="del-plan-step" data-i="${i}" title="去掉这一步">✕</button>` : ''}</div>`).join('');
   return `<div class="card plan-card">
     <div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill warn sp">可改</span></div>
-    <div class="card-sub">点任意一步的文字就能改措辞；开始后我会按这份计划走。</div>
+    <div class="card-sub">点任意一步的文字就能改措辞；不够的话点下面「加一步」补上你自己的步骤（最多 ${PLAN_MAX} 步）；开始后我会按这份计划走。</div>
     ${steps}
+    <div class="plan-add-row"><button class="btn ghost sm plan-add" data-action="add-plan-step" ${S.busy || plan.length >= PLAN_MAX ? 'disabled' : ''}>＋ 加一步</button><span class="foot-note">${plan.length} 步${plan.length >= PLAN_MAX ? ' · 最多 ' + PLAN_MAX + ' 步' : ''}</span></div>
     <div class="card-foot"><span class="foot-note">预计 1–2 分钟 · 大约问几次模型取决于你的模型快慢</span><button class="btn ghost sm" data-action="reset-plan" ${S.busy ? 'disabled' : ''}>恢复默认</button><button class="btn primary sm" data-action="start-run" ${S.busy ? 'disabled' : ''}>开始执行 →</button></div>
   </div>`;
 }
+const PLAN_MAX = 8;
 
 function progressCard(step) {
   const names = ['理清要做什么', '定结构', '写内容', '试一遍', '完成'];
@@ -709,6 +713,8 @@ function render(scrollMode = 'keep') {
   }
   app.className = (S.view === 'workspace' ? 'workspace' : '') + (S.rightOpen ? '' : ' right-hidden');
   document.body.classList.toggle('dev', S.devView);
+  // 记住正在看的那条对话（新建项目也会记住），刷新后能回来
+  if (S.view === 'workspace' && S.conv) { try { localStorage.setItem('qd_last_conv', S.conv.id); } catch {} }
   const prevTl = $('tlScroll'); const tlTop = prevTl ? prevTl.scrollTop : 0;
   const prevRail = $('rail'); const railTop = prevRail ? prevRail.scrollTop : 0;
 
@@ -837,6 +843,26 @@ function resetPlan() {
   render('keep'); toast('已恢复默认计划');
 }
 
+/** 在计划末尾加一步（最多 8 步），并把光标放进去方便直接写 */
+function addPlanStep() {
+  const c = S.conv; if (!c || c.phase !== 'plan' || S.busy) return;
+  const plan = c.plan || (c.plan = []);
+  if (plan.length >= PLAN_MAX) { toast('最多 ' + PLAN_MAX + ' 步，够用了；想怎么改直接改文字就行'); return; }
+  plan.push('');
+  render('keep');
+  const el = document.querySelector(`.p-text[data-plan-step="${plan.length - 1}"]`);
+  if (el) { el.focus(); }
+}
+
+/** 去掉某一步（至少保留一步） */
+function delPlanStep(i) {
+  const c = S.conv; if (!c || c.phase !== 'plan' || S.busy) return;
+  const plan = c.plan || [];
+  if (plan.length <= 1) { toast('至少要留一步'); return; }
+  plan.splice(i, 1);
+  render('keep');
+}
+
 async function savePlanIfNeeded() {
   const c = S.conv; const tpl = tplOf(c);
   const plan = (c.plan || []).map((s) => String(s || '').trim()).filter(Boolean);
@@ -885,7 +911,9 @@ async function runStream(mode, request) {
     }
     if (!ended) { toast('连接断开了，点「再试一次」继续'); try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {} }
   } catch (e) {
-    toast(e.message || '出了点小状况，再试一次看看');
+    const raw = String((e && e.message) || '');
+    const offline = /failed to fetch|networkerror|load failed|network request failed/i.test(raw);
+    toast(offline ? '连接不上服务了：可能是本地开发服务（或网络）断了，重新打开/重启后再点一次「开始执行」' : (raw || '出了点小状况，再试一次看看'));
     // 请求被拦下或没发出去：把界面恢复到开跑前的样子，把刚才写的要求退回输入框方便改
     try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {
       c.phase = prev.phase; c.iterRequest = prev.iterRequest;
@@ -1088,6 +1116,8 @@ async function action(act, el) {
     case 'back-clarify': if (c && c.phase === 'confirm' && !S.busy) backToClarify(); break;
     case 'confirm-sheet': if (c && c.phase === 'confirm' && !S.busy) confirmSheet(); break;
     case 'reset-plan': if (c && c.phase === 'plan' && !S.busy) resetPlan(); break;
+    case 'add-plan-step': if (c && c.phase === 'plan' && !S.busy) addPlanStep(); break;
+    case 'del-plan-step': if (c && c.phase === 'plan' && !S.busy) delPlanStep(Number(el.dataset.i)); break;
     case 'start-run': if (c && c.phase === 'plan') startRun(); break;
     case 'retry-run': if (c && c.phase === 'error' && !S.busy) runStream('retry', (S.composer || '').trim()); break;
     case 'demo-iterate':
@@ -1250,6 +1280,12 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('focusout', (e) => {
   if (e.target && e.target.classList && e.target.classList.contains('rename-input') && S.renaming) commitRename(true);
+  // 计划里点完一步（离开输入）就静悄悄地存一下，刷新不会丢
+  if (e.target && e.target.classList && e.target.classList.contains('p-text') && S.conv && S.conv.phase === 'plan' && !S.busy) {
+    const i = Number(e.target.dataset.planStep);
+    if (!Number.isNaN(i) && S.conv.plan) S.conv.plan[i] = e.target.textContent.trim();
+    savePlanIfNeeded().catch(() => {});
+  }
 });
 
 document.addEventListener('keydown', (e) => {

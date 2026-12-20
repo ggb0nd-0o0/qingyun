@@ -716,3 +716,13 @@ html, body { height: 100%; overflow: hidden; }
 .safe-list li b { color: var(--ink); font-weight: 600; }
 .safe-list li.warn { color: var(--amber-deep); }
 .safe-mid { margin-top: 7px; font-size: 12px; color: var(--amber-deep); line-height: 1.6; }
+
+/* ---------- 执行计划：自己加一步 / 去掉一步 ---------- */
+.plan-step .p-text:empty::before { content: attr(data-placeholder); color: #ABA493; pointer-events: none; }
+.plan-step .p-text[contenteditable="true"]:empty { min-height: 22px; }
+.plan-step .p-del { flex: none; border: 0; background: transparent; color: #B9B2A2; font-size: 11px; line-height: 1; padding: 4px 5px; margin-top: 1px; border-radius: 6px; cursor: pointer; opacity: 0; transition: .15s; }
+.plan-step:hover .p-del, .plan-step .p-del:focus-visible { opacity: 1; }
+.plan-step .p-del:hover { color: var(--red, #B4462F); background: rgba(180, 70, 47, .08); }
+.plan-add-row { display: flex; align-items: center; gap: 10px; padding: 10px 0 2px; }
+.plan-add { border-style: dashed; }
+.plan-add-row .foot-note { font-size: 12px; color: var(--muted); }
