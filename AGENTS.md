@@ -6,14 +6,17 @@
 - 红线：**平台不内置任何模型**（BYOK，用户自带 OpenAI 兼容 Key，可配多个模型并指定默认）；Key 仅服务端调用、AES-256-GCM 加密存库，绝不进前端、日志、项目数据或 Git；示例项目为真实生成快照，评审无 Key 也能浏览；分享页只读且不触发模型调用。
 - 文案红线：界面面向所有用户，**不出现技术术语**（统一说：访问钥匙 / 服务地址 / 安全预览 / 大约多少字 / 做了几步）；英文工具名只在「开发者」视图显示。对照表见 `docs/02` 第三节。
 - 不做（Demo 范围外）：云沙箱执行命令/终端、真部署/支付/OAuth、多租户 RBAC、计费积分、常驻异步任务（Vercel Hobby 无常驻进程）。
-- 目录：`docs/` 设计文档（01-功能清单定稿、02-原型大纲）；`prototype/` 高保真静态原型（index.html + styles.css + app.js，无构建步骤，浏览器直接打开，右下角「原型导航」可跳 11 个页面/状态）。应用代码尚未初始化（无 package.json）。
+- 目录：`docs/` 设计文档（01-功能清单定稿、02-原型大纲、03-技术方案）；`prototype/` 高保真静态原型（不参与构建，右下角「原型导航」可跳 11 个页面/状态）；**应用代码在仓库根**：`app/api/*` 接口、`app/s/[token]` 只读分享页、`lib/` 服务端逻辑（runtime / llm / store / crypto / session / flow / templates / sample / mock）、`public/` 免构建前端（app.html + app.js + styles.css，`/` 重定向到 `/app.html`）。
 - 原型形态：顶栏只有 首页 / 模板；**没有独立的「我的项目」页面，项目就在左栏**；首页无「示例作品/大家做了什么」，只有 Hero + 模型提示 + 四种产物入口；模板是独立页面 `/templates`（22 个实例模板，按四种类型筛选：网页应用 6 / PPT 演示 6 / 文档 5 / 表格 5）；左栏 = ＋新建项目 + **项目 → 对话**（项目可折叠、点击对话切换、可＋新对话、项目与对话都可就地重命名）；**不做版本历史**（修改直接覆盖当前产物，旧页面不留）；顶部无步骤条；左栏新建项目不跳首页、不做引导（只给输入框）；右栏无产物时整块不显示，有产物后可收起，收起后顶栏出现「展开预览 ▸」；「简洁 / 开发者」视图切换。
 - 原型只为模板「活动报名页」（market）内置可交互产物与迭代演示；其余 21 个模板只演示起手→澄清→确认→计划→通用交付。
 - 详细决策见 `memory/atoms-demo.md`（工作区 memory，经 MEMORY.md 索引）。
 
 ## 常用命令
 - 原型预览：直接打开 `prototype/index.html`（无依赖、无构建）
-- 应用命令：M1 初始化 Next.js 后在此补充
+- Node 不在 PATH：先 `export PATH="/c/Users/28748/AppData/Local/Programs/nodejs:$PATH"`（node v26 / npm 11）
+- 应用：`npm install`；`npm run dev`（http://localhost:3000）；`npm run build` + `npx next start -p 3111`；不配 `DATABASE_URL` 时数据存 `.data/db.json`（已 gitignore）
+- 本地无真钥匙验证全流程：环境变量 `QD_TEST_LLM=mock`（假模型 + 假模型清单，仅本地用）；后台任务在 PowerShell 要用 `$env:X='v';` 语法
+- 部署：GitHub → Vercel Import → 环境变量 `DATABASE_URL`（Neon）+ `APP_SECRET`；表首次访问自动建（步骤见 README）
 
 <!-- proma:memory:start -->
 ## 记忆维护
