@@ -1,5 +1,7 @@
 # 青云 · AI 创作工坊
 
+[![CI](https://github.com/ggb0nd-0o0/qingyun/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ggb0nd-0o0/qingyun/actions/workflows/ci.yml)
+
 > **在线地址**：https://qingyun-iota.vercel.app （Vercel + Neon，免注册；访客可直接打开，无需任何钥匙就能浏览示例项目）
 
 一句话，做成能用的东西：**网页应用、PPT 演示、文档、表格**。
