@@ -1,6 +1,6 @@
 import * as store from '@/lib/store.js';
 import { ensureSid } from '@/lib/session.js';
-import { seedSample, backfillSecurity } from '@/lib/flow.js';
+import { seedSample, backfillSecurity, getBuiltinCredential } from '@/lib/flow.js';
 import { ok, handle } from '@/lib/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -16,5 +16,7 @@ export const GET = handle(async () => {
   const [projects, credentials, defaultCredId] = await Promise.all([
     store.listProjects(sid), store.listCredentials(sid), store.getDefaultCredId(sid)
   ]);
-  return ok({ projects, credentials, defaultCredId });
+  // 平台临时默认模型：只告诉前端「有没有、用的哪个模型」——钥匙绝不下发（只在服务端解密使用）
+  const b = getBuiltinCredential();
+  return ok({ projects, credentials, defaultCredId, builtin: b ? { model: b.model, baseUrl: b.baseUrl } : null });
 });
