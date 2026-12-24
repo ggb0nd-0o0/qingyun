@@ -5,6 +5,7 @@ import { checkUserInput, hardenHtml, securitySummary } from '../lib/guard.js';
 import { validateHtml, normalizeHtml, parseIterate, diffOps } from '../lib/runtime.js';
 import { detectReact, buildReactHtml, normalizeJsx, checkReactSource } from '../lib/react.js';
 import { smokeRun } from '../lib/sandbox.js';
+import { probeControls, stepsMessages, parseSteps, runSteps, persistCheck } from '../lib/verify.js';
 import { answerText, choicesText } from '../lib/runtime.js';
 
 let passed = 0;
@@ -87,5 +88,50 @@ assert.equal(sb2.ok, true, 'localStorage 页面应能跑');
 const sbBad = await smokeRun(hardenHtml(`<!DOCTYPE html><html><body><div id="x"></div><script>window.__boom = 1; </script><script>throw new Error('坏掉了');</script>${'<!--' + 'x'.repeat(700) + '-->'}</body></html>`), 'web');
 assert.equal(sbBad.ok, false, '脚本抛错应被沙箱发现');
 ok('服务端沙箱（jsdom）：React 页面与 localStorage 页面都能真跑、脚本报错能抓到');
+
+// 7) 声明式验收：探控件 → 解析步骤 → 在沙箱里逐步执行 → 模拟刷新验证 localStorage 数据还在
+const todoPage = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>待办清单</title></head><body>
+<h1>待办清单</h1><p>把要做的事写下来，点一下就能标记完成；刷新页面之后数据还会在。下面再写几句把页面撑到真实页面的长度：手机和电脑都能看，按钮够大，文字清晰可读，留白舒服。</p>
+<input id="new" type="text" placeholder="要做什么"><button id="add">添加</button>
+<ul id="list"></ul><p id="count"></p>
+<script>
+const KEY = 'ci_todos'; let items = []; try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) {}
+function render() { document.getElementById('list').innerHTML = items.map((t) => '<li>' + t + '</li>').join(''); document.getElementById('count').textContent = '共 ' + items.length + ' 条'; }
+document.getElementById('add').onclick = () => { const v = document.getElementById('new').value.trim(); if (!v) return; items.push(v); localStorage.setItem(KEY, JSON.stringify(items)); render(); };
+render();
+</script></body></html>`;
+const probe = await probeControls(todoPage);
+assert.ok(probe.controls.some((c) => c.sel === '#new' && c.tag === 'input'), '应探到输入框');
+assert.ok(probe.controls.some((c) => c.sel === '#add' && /添加/.test(c.text)), '应探到添加按钮');
+const msgsSteps = stepsMessages({ idea: '待办', kind: 'web', controls: probe.controls });
+assert.ok(msgsSteps[1].content.includes('#add'), '步骤提示里带控件清单');
+assert.ok(msgsSteps[0].content.includes('"steps"'));
+const parsedSteps = parseSteps('```json\n{"steps":[{"action":"fill","selector":"#new","value":"测试一条"},{"action":"click","selector":"#add"},{"action":"expect","selector":"#list","value":"测试一条"},{"action":"count","selector":"#list li","value":1},{"action":"bogus","selector":"#x"},{"action":"click"}]}\n```');
+assert.equal(parsedSteps.length, 4, '非法步骤应被过滤（bogus 与缺 selector 的）');
+const runOk = await runSteps(todoPage, parsedSteps);
+assert.equal(runOk.total, 4);
+assert.equal(runOk.passed, 4, '四步都应通过：' + JSON.stringify(runOk.results.filter((r) => !r.ok)));
+assert.ok(runOk.storage.ci_todos && /测试一条/.test(runOk.storage.ci_todos), '数据应进了 localStorage');
+const pc = await persistCheck(todoPage, runOk.storage, '测试一条');
+assert.equal(pc.applicable, true);
+assert.equal(pc.ok, true, '带着数据重新打开，内容应该还在');
+const badSteps = parseSteps(JSON.stringify({ steps: [{ action: 'click', selector: '#nope' }, { action: 'expect', selector: '#list', value: '不会出现' }] }));
+const runBad = await runSteps(todoPage, badSteps);
+assert.equal(runBad.passed, 0, '找不到元素 / 断言失败都应判不过');
+assert.ok(runBad.results[0].reason.includes('找不到'));
+const plainPage = hardenHtml('<!DOCTYPE html><html><body><p>计数器页面：点下面的按钮数字会加一，这个页面不需要保存数据，也不写 localStorage。多写几句话让页面看起来像一个真实页面。</p><button id="b">点我</button><p id="o">0</p><script>let n=0;document.getElementById("b").onclick=()=>{n++;document.getElementById("o").textContent=String(n);};<\/script></body></html>');
+const noStore = await runSteps(plainPage, [{ action: 'click', selector: '#b' }, { action: 'expect', selector: '#o', value: '1' }]);
+assert.equal(noStore.passed, 2, '点击 + 断言也应通过：' + JSON.stringify(noStore.results));
+const pc2 = await persistCheck(plainPage, noStore.storage, '1');
+assert.equal(pc2.applicable, false, '没存数据的页面应判「不适用」');
+ok('声明式验收：探控件 / 过滤非法步骤 / 四步真跑通过 / 刷新后数据还在 / 失败步骤如实判不过');
+// 键盘动作：key 步骤要派给步骤里指定的元素（输入框自己监听 keydown 的 Enter 也要能触发）
+const kbPage = `<!DOCTYPE html><html><body><p>回车添加小页面：在输入框里按回车，下面会多出一条记录。多写几句让页面像一个真实页面，文字足够长，手机和电脑都能看。</p><input id="f" type="text" placeholder="输入后按回车"><ul id="ul"></ul><script>
+document.getElementById('f').addEventListener('keydown', function (e) { if (e.key === 'Enter' && this.value.trim()) { var li = document.createElement('li'); li.textContent = this.value.trim(); document.getElementById('ul').appendChild(li); this.value = ''; } });
+<\/script></body></html>`;
+const kbRun = await runSteps(kbPage, [{ action: 'fill', selector: '#f', value: '测试回车' }, { action: 'key', selector: '#f', value: 'Enter' }, { action: 'expect', selector: '#ul', value: '测试回车' }]);
+assert.equal(kbRun.passed, 3, '回车添加应通过：' + JSON.stringify(kbRun.results));
+ok('键盘动作：key 步骤派给指定输入框（Enter 触发它自己的监听）');
+
 
 console.log(`\nci-check 全部通过（${passed} 组断言）`);

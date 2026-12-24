@@ -49,12 +49,14 @@ npm run dev          # 打开 http://localhost:3000
 | 首页 | 一句话起手、四种产物入口（点进去是模板页对应分类）、模型连接提示 |
 | 模板页 | 22 个实例模板：网页应用 6 / PPT 演示 6 / 文档 5 / 表格 5，可按类型筛选；点一张卡直接开始 |
 | 对话里 | 3 个选择题（每题可选选项，也可在「其他」里自己写 → 可「你来定」）→ 一页确认单（原话锚点，自己写的会标注）→ 可改的计划（点文字改措辞、可「＋加一步」自己补步骤、可去掉某一步，最多 8 步）→ 每一步的活动卡 → 交付卡；**整条历史一直留在对话里**（原话、确认单、计划、每轮执行与交付都能往上翻着看，刷新后也会回到刚才那条对话）；之后接着说想法即可继续改 |
-| 右栏 | 预览（沙箱隔离，桌面/手机切换）｜文件｜变更（人话摘要 + 默认收着的逐行对比）｜验收清单（点一遍就知道好不好）+ **安全检查**｜运行记录（可观测） |
+| 右栏 | 预览（沙箱隔离，桌面/手机切换）｜文件｜变更（人话摘要 + 默认收着的逐行对比）｜验收（**自动验收步骤逐步真断言** + 刷新后数据 + 安全检查 + 沙箱实跑）｜**版本**（每次成功生成/修改存快照，只读查看旧版、一键恢复）｜运行记录（可观测） |
 | 安全 | 输入把关（钓鱼/盗取/恶意程序/偷发数据等直接拒绝，防御性内容放行）→ 生成后自动给文件加安全策略（CSP）并静态扫描 → 结果写进「验收」页与交付卡；细节见 `docs/04-安全调研与设计.md` |
 | 模型 | 可连多个模型；先试再存；只显示钥匙后四位；可设默认、换钥匙、移除（另有平台临时默认模型，见上方临时说明） |
 | 生成物数据持久化 | 生成出来的页面用 `localStorage` 存数据；预览运行时自动注入一层兼容存储：页面写的数据经 postMessage 存到服务端（`/api/conversations/<id>/state`，Neon），**刷新不丢、换设备也在**；下载成独立文件后走浏览器原生 `localStorage` |
 | 技术栈 | 普通单文件 HTML；**用户点名要 React 时**：模型写 `App.jsx`，服务端用 esbuild 连同 React 19 运行时打成一个自包含单文件 HTML（`lib/react.js`），后续迭代继续改 `App.jsx` |
-| 自检 | 静态检查（`validateHtml`）+ **服务端沙箱真跑一遍**（`lib/sandbox.js`，jsdom 无头 DOM：执行脚本、看渲染、点第一个按钮、抓运行时报错） |
+| 自检 | 静态检查（`validateHtml`）+ 服务端沙箱冒烟（`lib/sandbox.js`）+ **声明式验收**（`lib/verify.js`：探控件 → 模型出 `fill/click/expect/count/key` 步骤 → jsdom 逐步执行断言 → 带着 localStorage 数据重开验「刷新后还在」），结果写 `meta.verification`，验收清单的通过/未通过都是真结果；「再验一遍」走 `POST /api/conversations/[id]/verify` |
+| 成本护栏 | 临时默认模型（平台那把钥匙）有配额：全局每日 80 次、单 IP 每小时 8 次（`lib/quota.js`，表 `qd_quota`，原子计数；`QD_BUILTIN_DAILY` / `QD_BUILTIN_IP_HOURLY` 可调，`QD_QUOTA_OFF=1` 关）；用户自己的模型不占额度；`/api/me` 回 `quota.remaining` |
+| 版本历史 | 每次成功生成/修改存快照（`qd_versions`，每对话最多 10 个）：`/api/conversations/[id]/versions` 列表、`/versions/[vid]` 全文、POST restore 恢复；恢复也记一条，旧版本不删 |
 | 分享 | 一键生成只读链接（`/s/<token>`，7 天有效）：不用登录、不能改、不会消耗作者的模型 |
 
 ## 技术一览
@@ -65,13 +67,13 @@ npm run dev          # 打开 http://localhost:3000
 - 模型兼容：DeepSeek 官方接口的思考型模型（`deepseek-flash` / `deepseek-v4-pro`）默认「先思考再写正文」，额度设小会把额度全花在思考上、正文为空；青云调用 DeepSeek 官方接口时显式传 `thinking:{type:"disabled"}` 关掉思考，直接要正文（旧模型不认这个参数会自动退回普通请求）。其他服务的思考型模型若出现「空正文 + 长度用尽」，会自动把额度放大 4 倍（上限 32K）再要一次，仍不行就给明确人话提示。
 - 访问钥匙：AES-256-GCM 加密存库，只在服务端解密使用；不进前端、不进日志、不进作品、不进分享。
 - 安全（`lib/guard.js`、`lib/ratelimit.js`）：输入把关（9 类越界请求，大白话说明原因）→ 生成后自动注入 CSP 并静态扫描（外链、外发请求、表单外提、cookie、跳转等）→ 结果写进 `meta.security`，展示在交付卡与验收页；接口限流（单会话 10 分钟 40 轮、首句 60 次/分钟）。依据与边界见 `docs/04-安全调研与设计.md`。
-- 数据持久化 & 技术栈 & 沙箱（`lib/store.js` 的 `qd_art_state`、`app/api/conversations/[id]/state`、`public/app.js` 的预览注入 shim、`lib/react.js`、`lib/sandbox.js`）：见 `docs/05` 的「复测反馈与改进」。
+- 数据持久化 & 技术栈 & 沙箱 & 自动验收 & 配额 & 版本（`qd_art_state` / `qd_quota` / `qd_versions`、`lib/verify.js`、`lib/quota.js`、`lib/react.js`、`lib/sandbox.js`）：见 `docs/05` 的「复测反馈与改进」「三项补齐」。
 - CI：`.github/workflows/ci.yml`（`npm ci` → `npm test`（`scripts/ci-check.mjs`，不联网）→ `npm run build`）。
 - 详细设计见 `docs/03-技术方案.md`；产品范围与原型见 `docs/01`、`docs/02`，安全见 `docs/04`，交付与路线图见 `docs/05`，动手前的 113 条能力盘点与取舍见 `docs/06-范围取舍与功能清单.md`，`prototype/` 是可点击的高保真原型（不参与构建）。
 
 ```
 app/            页面与接口（app/api/…、app/s/[token] 只读分享页）
-lib/            服务端逻辑：templates（22 个模板）、runtime（生成流水线）、llm（模型调用）、store（数据）、crypto、session、flow、guard（安全把关与加固）、ratelimit、builtin（临时默认模型）、react（App.jsx → 单文件打包）、sandbox（服务端沙箱自检）
+lib/            服务端逻辑：templates（22 个模板）、runtime（生成流水线）、llm（模型调用）、store（数据）、crypto、session、flow、guard（安全把关与加固）、ratelimit、builtin（临时默认模型）、react（App.jsx → 单文件打包）、sandbox（沙箱冒烟）、verify（声明式验收）、quota（临时钥匙配额）
 scripts/        ci-check.mjs（CI 自检：校验/把关/React 打包/沙箱）
 .github/        workflows/ci.yml
 public/         前端：app.html / app.js / styles.css

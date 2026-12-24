@@ -33,7 +33,9 @@ const S = {
   renaming: null, renameVal: '',
   dialog: null,
   artState: null, artStateFor: null, // 生成物保存的数据（localStorage 内容）以及它属于哪条对话
-  codeView: 'jsx'                     // 「代码」页签：React 项目看 App.jsx 源码还是打包后的文件
+  codeView: 'jsx',                    // 「代码」页签：React 项目看 App.jsx 源码还是打包后的文件
+  versions: [], versionsFor: null,     // 「版本」页签：这条对话的版本快照列表（以及它属于哪条对话）
+  viewVer: null                        // 正在只读查看的旧版本：{ id, n, label, html }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -191,7 +193,9 @@ function noticeHTML() {
   const d = defaultCred();
   if (!d) {
     if (usingBuiltin()) {
-      return `<div class="notice-card ok"><span class="n-ico">✓</span><div class="n-text"><b>可以直接开工 · 现在用的是平台临时默认模型（${esc(S.builtin.model)}）</b>。想换成你自己的模型，点右边就能换。</div><button class="btn ghost sm" data-action="open-model">换成我的模型</button></div>`;
+      const q = S.builtin.quota;
+      const qText = q ? (q.remaining > 0 ? `今天还可以用 ${q.remaining} 次` : '今天的体验额度已经用完了') : '';
+      return `<div class="notice-card ok"><span class="n-ico">✓</span><div class="n-text"><b>可以直接开工 · 现在用的是平台临时默认模型（${esc(S.builtin.model)}）</b>${qText ? '，' + qText : ''}。想换成你自己的模型，点右边就能换。</div><button class="btn ghost sm" data-action="open-model">换成我的模型</button></div>`;
     }
     return `<div class="notice-card"><span class="n-ico">⚿</span><div class="n-text"><b>还没连接模型。</b>青云自己不提供模型——填上你在模型平台申请的访问钥匙，就能开工。</div><button class="btn primary sm" data-action="open-model">去连接</button></div>`;
   }
@@ -587,6 +591,14 @@ let lastFrameKey = '';
 function syncPreviewFrame() {
   const f = $('previewFrame'); const c = S.conv;
   if (!f || !c) return;
+  // 正在只读查看旧版本：显示那一版的内容（不带数据、不改任何东西）
+  if (S.viewVer) {
+    const vkey = 'ver|' + S.viewVer.id + '|' + (S.viewVer.html || '').length;
+    if (vkey === lastFrameKey) return;
+    lastFrameKey = vkey;
+    f.srcdoc = buildPreviewDoc(S.viewVer.html, null);
+    return;
+  }
   // 有产物时先把这份产物保存的数据（localStorage 内容）取回来，再拼预览文档
   if (c.html && S.artStateFor !== c.id) loadArtState(c.id);
   const stateReady = S.artStateFor === c.id;
@@ -646,10 +658,42 @@ function paneChangesHTML(c) {
     </div>${diffHTML}<p class="pane-note">只有点开「查看代码改动」才会显示一行行的代码对比——平时只看上面两句话就够了。</p>`;
 }
 
+const describeStep = (st) => {
+  const v = String(st && st.value != null ? st.value : '').replace(/\s+/g, ' ').trim();
+  switch (st && st.action) {
+    case 'fill': return '在输入框填「' + v.slice(0, 12) + '」';
+    case 'click': return '点一下' + (st.label ? '「' + st.label + '」' : '按钮');
+    case 'expect': return '看到「' + v.slice(0, 14) + '」';
+    case 'count': return '数到 ' + v + ' 个';
+    case 'key': return '按 ' + v + ' 键';
+    default: return st ? String(st.action) : '';
+  }
+};
+
+const fmtVerTime = (t) => { const d = new Date(t || Date.now()); const p = (n) => String(n).padStart(2, '0'); return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+
 function paneAcceptHTML(c) {
   const acc = ((c.meta || {}).acceptance) || [];
   if (!acc.length) return `<div class="empty-card"><b>验收清单会在交付时自动生成</b>每一条都用「你可以这样点一遍」写成，不看代码也能自己确认做得对不对。</div>`;
-  const items = acc.map((a) => `<div class="acc-item"><span class="acc-check">✓</span><div class="a-main"><div class="a-t">${esc(a.t)}</div><div class="a-h">${esc(a.h)}</div></div><span class="pill ok">通过</span></div>`).join('');
+  const items = acc.map((a) => {
+    const pass = a.pass;
+    const pill = pass === false ? '<span class="pill warn">未通过</span>' : ((pass === null || pass === undefined) ? '<span class="pill line">不适用</span>' : '<span class="pill ok">通过</span>');
+    const mark = pass === false ? '✕' : ((pass === null || pass === undefined) ? '–' : '✓');
+    const cls = pass === false ? 'bad' : ((pass === null || pass === undefined) ? 'na' : '');
+    return `<div class="acc-item"><span class="acc-check ${cls}">${mark}</span><div class="a-main"><div class="a-t">${esc(a.t)}</div><div class="a-h">${esc(a.h)}</div>${a.d ? `<div class="a-d">${esc(a.d)}</div>` : ''}</div>${pill}</div>`;
+  }).join('');
+  // 自动验收步骤：每一步真的做没做、成没成
+  const ver = (c.meta || {}).verification;
+  let verHTML = '';
+  if (ver && ver.total) {
+    const rows = ver.steps.map((st, i) => {
+      const r = (ver.results || [])[i] || {};
+      return `<li class="${r.ok ? '' : 'warn'}">${r.ok ? '✓' : '✕'} 第 ${i + 1} 步：${esc(describeStep(st))}${r.ok ? '' : ' — ' + esc(r.reason || '没通过')}</li>`;
+    }).join('');
+    const p = ver.persist;
+    const pRow = p && p.applicable ? `<li class="${p.ok ? '' : 'warn'}">${p.ok ? '✓' : '✕'} 刷新后数据还在：${esc(p.note || '')}</li>` : '';
+    verHTML = `<div class="safe-card"><div class="safe-head"><span class="safe-ico">▷</span><b>自动验收步骤（服务端沙箱里真的点了一遍）</b><span class="pill ${ver.passed === ver.total ? 'ok' : 'warn'}" style="margin-left:auto">${ver.passed}/${ver.total} 通过</span></div><ul class="safe-list">${rows}${pRow}</ul></div>`;
+  }
   const sbx = (c.meta || {}).sandbox;
   let sbHTML = '';
   if (sbx && sbx.ran) {
@@ -664,7 +708,7 @@ function paneAcceptHTML(c) {
     const mids = (sec.risks || []).filter((r) => r.level === 'mid');
     secHTML = `<div class="safe-card"><div class="safe-head"><span class="safe-ico">⛨</span><b>安全检查</b><span class="pill ${sec.ok ? 'ok' : 'warn'}" style="margin-left:auto">${sec.ok ? '通过' : '已拦截风险'}</span></div><ul class="safe-list">${rows}</ul>${mids.length ? `<div class="safe-mid">额外留意：${mids.map((r) => esc(r.text)).join('；')}。</div>` : ''}</div>`;
   }
-  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">交付时已经自动验过一遍 · ${acc.length} / ${acc.length} 通过。再验一遍会重新走一次那几条关键路径。</div>${sbHTML}${secHTML}`;
+  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">${(() => { const okN = acc.filter((a) => a.pass === true).length; const badN = acc.filter((a) => a.pass === false).length; const naN = acc.filter((a) => a.pass === null || a.pass === undefined).length; if (badN) return `自动验收里有 ${badN} 项<b>没通过</b>（红字写了原因）——可以接着说让它改，或者自己点一遍确认。`; if (okN) return `交付时已经自动验过一遍 · ${okN} 项通过${naN ? ` · ${naN} 项不适用` : ''}。点「再验一遍」会用存下来的步骤在服务端沙箱里重新跑一次（不花模型额度）。`; return '这次没有跑自动验收步骤（本地 mock 模式不生成步骤；真实模型会先给步骤再逐步执行）。'; })()}</div>${verHTML}${sbHTML}${secHTML}`;
 }
 
 function sumActs(acts) {
@@ -712,16 +756,52 @@ function renderObs(rows, all, c) {
   return `<div class="pane-title-row"><b>运行记录</b><span class="pill line">青云自己记的 · 不靠外部后台</span></div>${tiles}${blocks}<p class="obs-foot">字数：模型那边报了真实数字就用真实的，没报就按字数估算并标「估算」。花多久、多少次都是青云自己记下来的；切到顶栏「开发者」还能看到最原始的记录。</p>${raw}`;
 }
 
+async function loadVersions(cid) {
+  if (S.versionsFor === cid) return;
+  S.versionsFor = cid; S.versions = [];
+  try {
+    const d = await api(`/conversations/${cid}/versions`);
+    if (S.conv && S.conv.id === cid) { S.versions = d.versions || []; render('keep'); }
+  } catch { /* 版本读不到不影响其它功能 */ }
+}
+
+function paneVersionsHTML(c) {
+  if (!c.html) return '<div class="empty-card"><b>还没有版本</b>第一版做好后，每次成功的生成和修改都会留一份快照（最近 10 个），可以回看旧版本、也能一键恢复。</div>';
+  if (S.versionsFor !== c.id) return '<div class="empty-card"><b>正在读取版本…</b>每次成功的生成与修改都会自动存一份快照。</div>';
+  const vs = S.versions || [];
+  if (!vs.length) return '<div class="empty-card"><b>还没有版本记录</b>下一次生成或修改成功后就会出现在这里（旧对话也会从现在开始记录）。</div>';
+  const rows = vs.map((v, i) => {
+    const isCur = i === 0;
+    const kb = Math.max(1, Math.round((v.bytes || 0) / 1024));
+    const viewing = S.viewVer && S.viewVer.id === v.id;
+    return `<div class="ver-item ${isCur ? 'cur' : ''}">
+      <div class="ver-main">
+        <div class="ver-top"><b>版本 ${v.n}</b>${isCur ? '<span class="pill ok">当前</span>' : ''}${viewing ? '<span class="pill line">正在看</span>' : ''}${v.stack === 'react' ? '<span class="pill line">React</span>' : ''}<span class="ver-time">${esc(fmtVerTime(v.createdAt))} · ${kb} KB</span></div>
+        <div class="ver-label">${esc(v.label || '（没有说明）')}</div>
+      </div>
+      <div class="ver-actions">
+        <button class="tool-btn" data-action="view-ver" data-id="${esc(v.id)}" type="button">${viewing ? '正在看' : '只读查看'}</button>
+        ${isCur ? '' : `<button class="tool-btn" data-action="restore-ver" data-id="${esc(v.id)}" type="button" ${S.busy ? 'disabled' : ''}>恢复到这一版</button>`}
+      </div>
+    </div>`;
+  }).join('');
+  return `<div class="pane-title-row"><b>版本历史</b><span class="pill line">最近 ${vs.length} 个 · 自动保存</span></div><div class="ver-list">${rows}</div><p class="pane-note">每次生成或修改成功后自动存一份快照（最多留 10 个）。「只读查看」不会改任何东西；「恢复到这一版」会把当前产物换回这一版（恢复本身也会记一条新版本，旧版本不删）。</p>`;
+}
+
 function renderRightPanel() {
   const c = S.conv;
   if (S.view !== 'workspace' || !c || !S.rightOpen) return;
-  const tabs = [['preview', '预览'], ['code', '代码'], ['changes', '变更'], ['accept', '验收'], ['obs', '运行记录']];
+  const tabs = [['preview', '预览'], ['code', '代码'], ['changes', '变更'], ['accept', '验收'], ['versions', '版本'], ['obs', '运行记录']];
   const obsDot = S.busy ? '<span class="t-dot"></span>' : '';
   const chgCnt = (c.meta && (c.meta.changeSummary || []).length) ? '<span class="t-cnt">改</span>' : '';
   $('rpTabs').innerHTML = tabs.map(([k, l]) => `<button class="rp-tab ${S.rightTab === k ? 'on' : ''}" data-action="rtab" data-tab="${k}">${l}${k === 'obs' ? obsDot : ''}${k === 'changes' ? chgCnt : ''}</button>`).join('') + `<button class="rp-collapse" data-action="toggle-right" title="收起预览与代码">»</button>`;
   document.querySelectorAll('.rp-pane').forEach((pane) => pane.classList.toggle('active', pane.dataset.pane === S.rightTab));
   $('pvToolbar').innerHTML = pvToolbarHTML(c);
-  $('pvNote').textContent = (c.phase === 'iterating') ? '正在按你的要求修改… 这里先显示修改前的页面，改完会自动更新。' : (c.phase === 'running' ? '' : '');
+  if (S.viewVer) {
+    $('pvNote').innerHTML = `正在只读查看 <b>版本 ${esc(String(S.viewVer.n))}</b>${S.viewVer.label ? ' · ' + esc(S.viewVer.label) : ''}（不是当前版本） <button class="tool-btn" data-action="exit-view-ver" type="button">回到当前版本</button> <button class="tool-btn" data-action="restore-ver" data-id="${esc(S.viewVer.id)}" type="button" ${S.busy ? 'disabled' : ''}>恢复到这一版</button>`;
+  } else {
+    $('pvNote').textContent = (c.phase === 'iterating') ? '正在按你的要求修改… 这里先显示修改前的页面，改完会自动更新。' : (c.phase === 'running' ? '' : '');
+  }
   $('pvStage').classList.toggle('mobile', S.device === 'mobile');
   const cover = $('pvCover');
   const cv = previewCoverHTML(c);
@@ -729,6 +809,8 @@ function renderRightPanel() {
   $('paneCode').innerHTML = paneCodeHTML(c);
   $('paneChanges').innerHTML = paneChangesHTML(c);
   $('paneAccept').innerHTML = paneAcceptHTML(c);
+  if (c.html && S.versionsFor !== c.id) loadVersions(c.id);
+  $('paneVersions').innerHTML = paneVersionsHTML(c);
   $('paneObs').innerHTML = paneObsHTML(c);
   syncPreviewFrame();
 }
@@ -844,6 +926,7 @@ async function openConv(id) {
     const d = await api(`/conversations/${id}`);
     S.conv = d.conv;
     S.artState = null; S.artStateFor = null;
+    S.versions = []; S.versionsFor = null; S.viewVer = null;
     try { localStorage.setItem('qd_last_conv', id); } catch {}
     S.project = d.project || S.projects.find((p) => p.id === d.conv.projectId) || null;
     S.view = 'workspace';
@@ -985,7 +1068,7 @@ async function runStream(mode, request) {
   const c = S.conv;
   const prev = { phase: c.phase, iterRequest: c.iterRequest };
   S.busy = true; S.live = { acts: [], step: 0, total: 5, mode };
-  S.rightOpen = true; S.rightTab = 'preview'; S.composer = '';
+  S.rightOpen = true; S.rightTab = 'preview'; S.composer = ''; S.viewVer = null;
   if (mode === 'iterate') { c.phase = 'iterating'; c.iterRequest = request; }
   else if (c.phase === 'plan') { c.phase = 'running'; }
   else if (c.phase === 'error') { c.phase = mode === 'iterate' ? 'iterating' : 'running'; }
@@ -1046,6 +1129,8 @@ function handleRunEvent(ev) {
     render('bottom');
     // 左栅的状态胶囊跟着刷新
     refreshProjects().then(() => render('keep')).catch(() => {});
+    S.versionsFor = null; loadVersions(c.id);
+    api('/me').then((me) => { S.builtin = me.builtin || null; render('keep'); }).catch(() => {});
     const ph = S.conv.phase;
     if (ph === 'done') toast(S.live && S.live.mode === 'iterate' ? '改好了，页面已经更新' : '做好了，去右边看看');
     if (ph === 'error') toast('这次没做成，已做好的内容没受影响');
@@ -1243,11 +1328,52 @@ async function action(act, el) {
       break;
     case 'device': S.device = el.dataset.device; render('keep'); break;
     case 'code-view': S.codeView = el.dataset.view === 'bundle' ? 'bundle' : 'jsx'; render('keep'); break;
+    case 'view-ver': {
+      if (!c || !c.html) break;
+      try {
+        const d = await api(`/conversations/${c.id}/versions/${el.dataset.id}`);
+        const v = d.version;
+        S.viewVer = { id: v.id, n: v.n, label: v.label || '', html: v.html || '' };
+        S.rightTab = 'preview'; lastFrameKey = '';
+        render('keep'); toast('正在只读查看版本 ' + v.n + '，不会改动当前版本');
+      } catch (e) { toast(e.message); }
+      break;
+    }
+    case 'exit-view-ver': S.viewVer = null; lastFrameKey = ''; render('keep'); break;
+    case 'restore-ver': {
+      if (!c || S.busy) break;
+      const id = el.dataset.id;
+      const v = (S.versions || []).find((x) => x.id === id) || (S.viewVer && S.viewVer.id === id ? S.viewVer : null);
+      if (!v) break;
+      askConfirm({
+        title: '恢复到版本 ' + v.n + '？',
+        text: '当前显示的内容会换回这一版；版本历史不会删任何东西，恢复之后还可以再切到别的版本。',
+        ok: '恢复到这一版',
+        onOk: async () => {
+          try {
+            const d = await api(`/conversations/${c.id}/versions/${id}`, { method: 'POST', body: { action: 'restore' } });
+            S.conv = d.conv; S.viewVer = null; S.versionsFor = null; lastFrameKey = '';
+            render('keep'); toast('已恢复到版本 ' + v.n + '（恢复本身也记了一条新版本）');
+            loadVersions(c.id);
+          } catch (e) { toast(e.message); }
+        }
+      });
+      break;
+    }
     case 'reload-preview': lastFrameKey = ''; render('keep'); toast('预览已刷新'); break;
     case 'new-window': openInNewWindow(); break;
     case 'download': downloadArtifact(); break;
     case 'open-share': openShare(); break;
-    case 'retest': toast('又验了一遍：' + (((c.meta || {}).acceptance) || []).length + ' 条全过'); break;
+    case 'retest': {
+      if (!c || !c.html || S.busy) break;
+      try {
+        const d = await api(`/conversations/${c.id}/verify`, { method: 'POST', body: {} });
+        S.conv = d.conv; render('keep');
+        const v = (d.conv.meta || {}).verification || {};
+        toast(v.total ? `又验了一遍：自动验收 ${v.passed}/${v.total} 步通过${v.persist && v.persist.applicable ? (v.persist.ok ? '，刷新后数据还在' : '，刷新后数据丢了') : ''}` : '又验了一遍');
+      } catch (e) { toast(e.message); }
+      break;
+    }
     case 'set-view': S.devView = el.dataset.dev === '1'; render('keep'); toast(S.devView ? '已切到开发者视图：每一步会多显示底层工具名、问了几次模型、大约多少字，运行记录里还能看到原始记录' : '已切回简洁视图：技术细节已收起'); break;
 
     /* 模型弹层 */

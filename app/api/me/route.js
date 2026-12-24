@@ -1,6 +1,7 @@
 import * as store from '@/lib/store.js';
 import { ensureSid } from '@/lib/session.js';
 import { seedSample, backfillSecurity, getBuiltinCredential } from '@/lib/flow.js';
+import { builtinQuotaLeft } from '@/lib/quota.js';
 import { ok, handle } from '@/lib/http.js';
 
 export const dynamic = 'force-dynamic';
@@ -18,5 +19,6 @@ export const GET = handle(async () => {
   ]);
   // 平台临时默认模型：只告诉前端「有没有、用的哪个模型」——钥匙绝不下发（只在服务端解密使用）
   const b = getBuiltinCredential();
-  return ok({ projects, credentials, defaultCredId, builtin: b ? { model: b.model, baseUrl: b.baseUrl } : null });
+  const quota = b ? await builtinQuotaLeft() : null;
+  return ok({ projects, credentials, defaultCredId, builtin: b ? { model: b.model, baseUrl: b.baseUrl, quota } : null });
 });

@@ -731,3 +731,18 @@ html, body { height: 100%; overflow: hidden; }
 .code-seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; margin-right: 2px; }
 .code-seg button { border: 0; background: transparent; padding: 2px 8px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
 .code-seg button.on { background: var(--green-soft); color: var(--green-deep); font-weight: 600; }
+
+/* ---------- 验收：未通过 / 不适用 ---------- */
+.acc-check.bad { background: #B4462F; }
+.acc-check.na { background: var(--paper-2); color: var(--muted); border: 1px dashed var(--line-2); }
+.acc-item .a-d { font-size: 12px; color: #A5483A; margin-top: 3px; line-height: 1.6; }
+
+/* ---------- 版本历史页签 ---------- */
+.ver-list { display: flex; flex-direction: column; gap: 8px; }
+.ver-item { display: flex; gap: 10px; align-items: flex-start; width: auto; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; cursor: default; text-align: left; }
+.ver-item.cur { border-color: var(--green-line); }
+.ver-main { flex: 1; min-width: 0; }
+.ver-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.ver-time { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
+.ver-label { font-size: 12.5px; color: var(--ink-2); margin-top: 3px; line-height: 1.55; }
+.ver-actions { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }

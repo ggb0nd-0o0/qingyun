@@ -15,7 +15,7 @@ export const POST = handle(async (req, ctx) => {
   if (!conv) throw new ApiError(404, 'NOT_FOUND', '这条对话已经找不到了');
   if (conv.phase !== 'draft') throw new ApiError(409, 'BAD_PHASE', '这条对话已经开始了');
   const body = await readJson(req);
-  const text = String(body.text || '').trim();
+  const text = String(body.text || '').trim().slice(0, 1200);
   if (!text) throw new ApiError(400, 'EMPTY', '说说你想做什么吧');
 
   // 安全把关：明显越界的请求不进入后续流程
@@ -27,7 +27,8 @@ export const POST = handle(async (req, ctx) => {
   let patch = clarifyFromIdea(conv, text, body.tplId);
   let smart = null;
   if (!patch) {
-    smart = await smartFirstTurn(sid, conv, text);
+    smart = await smartFirstTurn(sid, conv, text, { req });
+    if (smart && smart.quotaBlocked) throw new ApiError(429, 'QUOTA', smart.message);
     if (smart && smart.questions) {
       patch = {
         tplId: null, kind: smart.kind, idea: smart.need || text, phase: 'clarify', questions: smart.questions,

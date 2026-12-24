@@ -24,7 +24,7 @@ export const POST = handle(async (req) => {
     const { project, conv } = await createBlankProject(sid);
     return ok({ project, conv });
   }
-  const text = String(body.text || '').trim();
+  const text = String(body.text || '').trim().slice(0, 1200);
   if (!text) throw new ApiError(400, 'EMPTY', '先用一句话说说你想做什么');
   const guard = checkUserInput(text);
   if (!guard.ok) throw new ApiError(400, 'UNSAFE', guard.message);
@@ -46,7 +46,8 @@ export const POST = handle(async (req) => {
   let smart = null;
   // 2) 没命中 → 让模型判断：先回一句话（打招呼/闲聊），还是为这个想法量身出 3 个问题
   if (!patch) {
-    smart = await smartFirstTurn(sid, conv, text);
+    smart = await smartFirstTurn(sid, conv, text, { req });
+    if (smart && smart.quotaBlocked) { await store.deleteProject(sid, project.id); throw new ApiError(429, 'QUOTA', smart.message); }
     if (smart && smart.questions) {
       patch = { tplId: null, kind: smart.kind, idea: smart.need || text, phase: 'clarify', questions: smart.questions, answers: null, plan: [], confirmed: false, html: null, meta: { chat: smart.chat || [] }, runs: [], iterRequest: null, error: null };
     }

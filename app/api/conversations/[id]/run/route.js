@@ -5,6 +5,8 @@ import { getDefaultCredential } from '@/lib/flow.js';
 import { executeRun } from '@/lib/runtime.js';
 import { checkUserInput } from '@/lib/guard.js';
 import { rateLimit } from '@/lib/ratelimit.js';
+import { consumeBuiltinQuota } from '@/lib/quota.js';
+import { newId } from '@/lib/crypto.js';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -19,7 +21,7 @@ export async function POST(req, ctx) {
 
   const body = await readJson(req);
   let want = body.mode === 'iterate' || body.mode === 'retry' ? body.mode : 'initial';
-  let request = String(body.request || '').trim().slice(0, 2000);
+  let request = String(body.request || '').trim().slice(0, 1200);
 
   let mode;
   if (want === 'initial') {
@@ -53,6 +55,11 @@ export async function POST(req, ctx) {
 
   const cred = await getDefaultCredential(sid);
   if (!cred) return bad(400, 'NO_CRED', '还没连上你自己的模型，先连一个再开工');
+  // 临时默认模型（平台那把钥匙）有额度护栏：只有用它的时候才计数，用户自己的模型不占
+  if (cred.builtin) {
+    const q = await consumeBuiltinQuota(req);
+    if (!q.ok) return bad(429, 'QUOTA', q.message);
+  }
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -81,6 +88,11 @@ export async function POST(req, ctx) {
           const patch = { phase: 'done', html: result.html, meta: result.meta, runs, error: null };
           if (mode === 'iterate') patch.iterRequest = request;
           await store.updateConversation(sid, conv.id, patch);
+          // 版本快照：每次成功的生成 / 修改都存一份（最近 10 个），「版本」页签可以回看与恢复
+          try {
+            const label = mode === 'iterate' ? String((result.meta.changeSummary && result.meta.changeSummary[0]) || request || '继续修改').slice(0, 48) : '第一版';
+            await store.addVersion({ id: newId('v'), convId: conv.id, sid, label, html: result.html, meta: result.meta, createdAt: Date.now() });
+          } catch (e) { console.error('[qingyun] 保存版本快照失败:', e && e.message ? e.message : e); }
           send('done', { conv: await store.getConversation(sid, conv.id) });
         } else {
           await store.updateConversation(sid, conv.id, { phase: 'error', error: result.error, runs, ...(mode === 'iterate' ? { iterRequest: request } : {}) });
