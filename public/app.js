@@ -32,7 +32,8 @@ const S = {
   cfg: { preset: 'deepseek', key: '', base: PRESETS.deepseek.base, model: PRESETS.deepseek.model, models: [], tested: false, testing: false, msg: '', msgType: '', revealed: false },
   renaming: null, renameVal: '',
   dialog: null,
-  artState: null, artStateFor: null // 生成物保存的数据（localStorage 内容）以及它属于哪条对话
+  artState: null, artStateFor: null, // 生成物保存的数据（localStorage 内容）以及它属于哪条对话
+  codeView: 'jsx'                     // 「代码」页签：React 项目看 App.jsx 源码还是打包后的文件
 };
 
 const $ = (id) => document.getElementById(id);
@@ -607,10 +608,20 @@ function previewCoverHTML(c) {
 
 function paneCodeHTML(c) {
   if (!c.html) return `<div class="empty-card"><b>还没有可看的文件</b>第一版做好后，这里会出现做好的文件，可以一行行看。右边预览看到的就是它。</div>`;
-  const lines = c.html.split('\n');
-  const kb = (c.html.length / 1024).toFixed(1);
-  const body = c.html.split('\n').map((l, i) => `<div class="code-line"><span class="ln">${i + 1}</span><span class="lc">${esc(l) || ' '}</span></div>`).join('');
-  return `<div class="pane-title-row"><b>文件</b><span class="code-meta"><span style="font-family:var(--mono);font-size:11px;background:#F1ECE0;border-radius:5px;padding:1px 6px">index.html</span><span>1 个文件 · ${lines.length} 行 · ${kb} KB</span></span></div><div class="code-box"><pre>${body}</pre></div><p class="pane-note">右边预览看到的就是这个文件，不用安装任何东西。刷新预览后，页面里已经填过的内容会清空，这是正常的。</p>`;
+  const meta = c.meta || {};
+  const isReact = meta.stack === 'react' && meta.jsx;
+  const view = isReact ? (S.codeView === 'bundle' ? 'bundle' : 'jsx') : 'html';
+  const src = view === 'jsx' ? meta.jsx : c.html;
+  const lines = src.split('\n');
+  const kb = (src.length / 1024).toFixed(1);
+  const body = lines.map((l, i) => `<div class="code-line"><span class="ln">${i + 1}</span><span class="lc">${esc(l) || ' '}</span></div>`).join('');
+  const seg = isReact ? `<span class="code-seg"><button class="${view === 'jsx' ? 'on' : ''}" data-action="code-view" data-view="jsx" type="button">App.jsx 源码</button><button class="${view === 'bundle' ? 'on' : ''}" data-action="code-view" data-view="bundle" type="button">打包后的文件</button></span>` : '';
+  const fileLabel = view === 'jsx' ? 'App.jsx' : 'index.html';
+  const metaTxt = view === 'jsx' ? `React 19 组件 · ${lines.length} 行 · ${kb} KB` : (isReact ? `单文件 · ${lines.length} 行 · ${kb} KB（含 React 19 运行时）` : `1 个文件 · ${lines.length} 行 · ${kb} KB`);
+  const note = view === 'jsx'
+    ? '这是模型写的 React 组件源码（App.jsx）。交付时它会被连同 React 运行时一起打包成一个单文件 HTML，右边预览看到的就是打包后的效果；后续每次修改都是在这个源码上改。<b>下载的文件</b>是打包后的单文件，不依赖网络。'
+    : (isReact ? '这是打包后的单文件（App.jsx + React 19 运行时内联在里面，压缩过）。它不依赖网络，可以下载、可以分享。切成上面的「App.jsx 源码」能看到可读的组件代码。' : '右边预览看到的就是这个文件，不用安装任何东西。');
+  return `<div class="pane-title-row"><b>文件</b><span class="code-meta">${seg}<span style="font-family:var(--mono);font-size:11px;background:#F1ECE0;border-radius:5px;padding:1px 6px">${fileLabel}</span><span>${metaTxt}</span></span></div><div class="code-box"><pre>${body}</pre></div><p class="pane-note">${note}</p>`;
 }
 
 function paneChangesHTML(c) {
@@ -639,6 +650,13 @@ function paneAcceptHTML(c) {
   const acc = ((c.meta || {}).acceptance) || [];
   if (!acc.length) return `<div class="empty-card"><b>验收清单会在交付时自动生成</b>每一条都用「你可以这样点一遍」写成，不看代码也能自己确认做得对不对。</div>`;
   const items = acc.map((a) => `<div class="acc-item"><span class="acc-check">✓</span><div class="a-main"><div class="a-t">${esc(a.t)}</div><div class="a-h">${esc(a.h)}</div></div><span class="pill ok">通过</span></div>`).join('');
+  const sbx = (c.meta || {}).sandbox;
+  let sbHTML = '';
+  if (sbx && sbx.ran) {
+    sbHTML = sbx.ok
+      ? `<div class="safe-card"><div class="safe-head"><span class="safe-ico">▣</span><b>服务端沙箱实跑</b><span class="pill ok" style="margin-left:auto">通过</span></div><ul class="safe-list"><li><b>怎么验的</b>：交付前在服务器上用无头浏览器环境（jsdom）把页面脚本真的执行了一遍，不是只读代码。</li><li><b>结果</b>：渲染出 ${esc(String(sbx.rendered))} 个字、${esc(String(sbx.nodes))} 个节点、${esc(String(sbx.controls))} 个可点控件${sbx.clicked ? '，自动点了一下第一个按钮也没有报错' : ''}（耗时 ${esc(String(sbx.ms))} 毫秒）。</li></ul></div>`
+      : `<div class="safe-card"><div class="safe-head"><span class="safe-ico">▣</span><b>服务端沙箱实跑</b><span class="pill warn" style="margin-left:auto">有报错</span></div><ul class="safe-list"><li class="warn">在服务器上跑的时候出了问题：${esc((sbx.errors || []).join('；'))}</li></ul></div>`;
+  }
   const sec = (c.meta || {}).security;
   let secHTML = '';
   if (sec) {
@@ -646,7 +664,7 @@ function paneAcceptHTML(c) {
     const mids = (sec.risks || []).filter((r) => r.level === 'mid');
     secHTML = `<div class="safe-card"><div class="safe-head"><span class="safe-ico">⛨</span><b>安全检查</b><span class="pill ${sec.ok ? 'ok' : 'warn'}" style="margin-left:auto">${sec.ok ? '通过' : '已拦截风险'}</span></div><ul class="safe-list">${rows}</ul>${mids.length ? `<div class="safe-mid">额外留意：${mids.map((r) => esc(r.text)).join('；')}。</div>` : ''}</div>`;
   }
-  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">交付时已经自动验过一遍 · ${acc.length} / ${acc.length} 通过。再验一遍会重新走一次那几条关键路径。</div>${secHTML}`;
+  return `<div class="acc-head"><b>验收清单 · 点一遍就知道好不好</b><button class="btn ghost sm" data-action="retest">↻ 再验一遍</button></div><div class="acc-sub">每条都写清楚「看什么 / 试什么」。</div>${items}<div class="acc-foot">交付时已经自动验过一遍 · ${acc.length} / ${acc.length} 通过。再验一遍会重新走一次那几条关键路径。</div>${sbHTML}${secHTML}`;
 }
 
 function sumActs(acts) {
@@ -1224,6 +1242,7 @@ async function action(act, el) {
       toast(S.rightOpen ? '已展开预览区' : '已收起预览区，对话区更宽了');
       break;
     case 'device': S.device = el.dataset.device; render('keep'); break;
+    case 'code-view': S.codeView = el.dataset.view === 'bundle' ? 'bundle' : 'jsx'; render('keep'); break;
     case 'reload-preview': lastFrameKey = ''; render('keep'); toast('预览已刷新'); break;
     case 'new-window': openInNewWindow(); break;
     case 'download': downloadArtifact(); break;
