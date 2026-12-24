@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: check + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 自检（不联网：内容把关 / 校验 / React 打包 / 服务端沙箱）
+        run: npm test
+      - name: 构建（本地模式，不调用真实模型）
+        run: npm run build
+        env:
+          QD_TEST_LLM: mock

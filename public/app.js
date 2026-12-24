@@ -31,7 +31,8 @@ const S = {
   modal: null, adding: false, editingId: null, pendingStart: null,
   cfg: { preset: 'deepseek', key: '', base: PRESETS.deepseek.base, model: PRESETS.deepseek.model, models: [], tested: false, testing: false, msg: '', msgType: '', revealed: false },
   renaming: null, renameVal: '',
-  dialog: null
+  dialog: null,
+  artState: null, artStateFor: null // 生成物保存的数据（localStorage 内容）以及它属于哪条对话
 };
 
 const $ = (id) => document.getElementById(id);
@@ -364,7 +365,7 @@ function deliverCardHTML(c) {
   return `<div class="deliver">
     <div class="deliver-top"><span class="glyph" style="background:${K.accent}">${K.glyph}</span><div><div class="d-kicker">交付卡</div><h4>${esc(c.title || '我的作品')}</h4></div><span class="pill ok">${(meta.changeSummary && meta.changeSummary.length) ? '已更新' : '已保存'}</span></div>
     <p>${esc((tplOf(c) && tplOf(c).desc) || K.label)}</p>
-    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>1 个文件${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span>${meta.security ? `<span>${meta.security.ok ? '安全检查通过' : '已加安全策略'}</span>` : ''}<span>可下载</span></div>
+    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>1 个文件${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span>${meta.stack === 'react' ? '<span>React 组件</span>' : ''}${meta.security ? `<span>${meta.security.ok ? '安全检查通过' : '已加安全策略'}</span>` : ''}<span>可下载</span></div>
     <div class="deliver-actions"><button class="btn primary sm" data-action="open-tab" data-tab="preview">打开预览</button><button class="btn ghost sm" data-action="open-tab" data-tab="accept">看验收清单</button><button class="btn ghost sm" data-action="download">下载文件</button></div>
   </div>`;
 }
@@ -511,14 +512,87 @@ function pvToolbarHTML(c) {
   return `<div class="seg"><button class="${S.device === 'desktop' ? 'on' : ''}" data-action="device" data-device="desktop">桌面</button><button class="${S.device === 'mobile' ? 'on' : ''}" data-action="device" data-device="mobile">手机</button></div><button class="tool-btn" data-action="reload-preview">↻ 刷新</button><button class="tool-btn" data-action="new-window" ${c.html ? '' : 'disabled'}>↗ 新窗口</button><span class="sp"></span><button class="tool-btn" data-action="open-share" ${canShare(c) && !S.busy ? '' : 'disabled'}>只读分享链接</button>`;
 }
 
+/* ---------- 预览页的数据持久化：给生成物注入一层「能用的 localStorage」 ----------
+   预览 iframe 是 sandbox="allow-scripts"（不透明源），原生 localStorage 不可用、也不能联网。
+   所以我们注入一段很小的脚本，把 localStorage / sessionStorage 换成「内存 + 发消息给宿主」：
+   页面里调用 localStorage.setItem 后，宿主（本页面）通过 postMessage 收到并 PUT 到服务端（按对话存）；
+   下次打开/刷新时把服务端保存的数据用 window.__QD_INIT__ 先塞回给页面 —— 刷新不丢、换设备也在。 */
+const PREVIEW_SHIM = `(function(){
+  try {
+    var data = (window.__QD_INIT__ && typeof window.__QD_INIT__ === 'object') ? window.__QD_INIT__ : {};
+    var timer = null;
+    function persist(){ if (timer) return; timer = setTimeout(function(){ timer = null; try { parent.postMessage({ __qd: 'state', v: JSON.stringify(data) }, '*'); } catch(e){} }, 250); }
+    function mk(){
+      var api = {
+        getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(data, k) ? String(data[k]) : null; },
+        setItem: function(k, v){ data[String(k)] = String(v); persist(); },
+        removeItem: function(k){ delete data[String(k)]; persist(); },
+        clear: function(){ data = {}; persist(); },
+        key: function(i){ var ks = Object.keys(data); i = Number(i) || 0; return i >= 0 && i < ks.length ? ks[i] : null; }
+      };
+      try { Object.defineProperty(api, 'length', { get: function(){ return Object.keys(data).length; } }); } catch(e){}
+      return api;
+    }
+    var ls = mk();
+    try { Object.defineProperty(window, 'localStorage', { value: ls, configurable: true }); } catch(e){ try { window.localStorage = ls; } catch(e2){} }
+    try { Object.defineProperty(window, 'sessionStorage', { value: mk(), configurable: true }); } catch(e){}
+  } catch(e){}
+})();`;
+
+function buildPreviewDoc(html, stateStr) {
+  if (!html) return '';
+  let init = {};
+  try { if (stateStr) { const o = JSON.parse(stateStr); if (o && typeof o === 'object' && !Array.isArray(o)) init = o; } } catch {}
+  const inject = `<script>window.__QD_INIT__=${JSON.stringify(init).replace(/</g, '\\u003c')};<\/script><script>${PREVIEW_SHIM}<\/script>`;
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + '\n' + inject);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (m) => m + '\n<head>' + inject + '</head>');
+  return inject + html;
+}
+
+let stateSaveTimer = null;
+function bindPreviewState() {
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (!d || d.__qd !== 'state' || typeof d.v !== 'string') return;
+    const f = $('previewFrame');
+    if (!f || ev.source !== f.contentWindow) return; // 只认预览窗口发来的
+    const c = S.conv;
+    if (!c || !c.html) return;
+    if (d.v.length > 200000) return;
+    try { localStorage.setItem('qd_state_' + c.id, d.v); } catch {}
+    S.artState = d.v; S.artStateFor = c.id;
+    const cid = c.id;
+    clearTimeout(stateSaveTimer);
+    stateSaveTimer = setTimeout(() => { saveArtState(cid, d.v); }, 350);
+  });
+}
+async function saveArtState(cid, stateStr) {
+  try { await fetch(`/api/conversations/${cid}/state`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: stateStr }) }); }
+  catch (e) { /* 网络不好时先用本地那份顶着，下次再存 */ }
+}
+async function loadArtState(cid) {
+  if (S.artStateFor === cid) return;
+  S.artStateFor = cid; S.artState = null;
+  try {
+    const r = await fetch(`/api/conversations/${cid}/state`, { credentials: 'same-origin' });
+    if (r.ok) { const j = await r.json(); if (j && j.ok && j.data && j.data.state) S.artState = j.data.state; }
+  } catch {}
+  if (!S.artState) { try { S.artState = localStorage.getItem('qd_state_' + cid); } catch {} }
+  if (S.conv && S.conv.id === cid) { lastFrameKey = ''; syncPreviewFrame(); }
+}
+bindPreviewState();
+
 let lastFrameKey = '';
 function syncPreviewFrame() {
   const f = $('previewFrame'); const c = S.conv;
   if (!f || !c) return;
-  const key = c.id + '|' + (c.html ? c.html.length + '|' + c.html.slice(-60) : 'none');
+  // 有产物时先把这份产物保存的数据（localStorage 内容）取回来，再拼预览文档
+  if (c.html && S.artStateFor !== c.id) loadArtState(c.id);
+  const stateReady = S.artStateFor === c.id;
+  const key = c.id + '|' + (c.html ? c.html.length + '|' + c.html.slice(-60) : 'none') + '|' + (stateReady ? 's' + (S.artState || '').length : 'n');
   if (key === lastFrameKey) return;
   lastFrameKey = key;
-  f.srcdoc = c.html || '<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;color:#999">（还没有可预览的内容）</body></html>';
+  f.srcdoc = c.html ? buildPreviewDoc(c.html, stateReady ? S.artState : null) : '<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;color:#999">（还没有可预览的内容）</body></html>';
 }
 
 function previewCoverHTML(c) {
@@ -751,6 +825,7 @@ async function openConv(id) {
   try {
     const d = await api(`/conversations/${id}`);
     S.conv = d.conv;
+    S.artState = null; S.artStateFor = null;
     try { localStorage.setItem('qd_last_conv', id); } catch {}
     S.project = d.project || S.projects.find((p) => p.id === d.conv.projectId) || null;
     S.view = 'workspace';
