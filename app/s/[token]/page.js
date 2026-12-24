@@ -1,6 +1,7 @@
 import { notFound } from 'next/navigation';
 import * as store from '@/lib/store.js';
 import { KINDS } from '@/lib/templates.js';
+import { buildPreviewDoc } from '@/lib/preview.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -72,7 +73,7 @@ export default async function SharePage({ params }) {
         </div>
         <div className="frame">
           <div className="bar"><span className="dots"><i /><i /><i /></span><span className="addr">qingyun / s / {token.slice(0, 8)} · 只读 · 不会消耗作者的模型</span></div>
-          <iframe title="只读分享的作品" sandbox="allow-scripts" srcDoc={conv.html} />
+          <iframe title="只读分享的作品" sandbox="allow-scripts" srcDoc={buildPreviewDoc(conv.html, null)} />
         </div>
         <div className="cards">
           <div className="card">
