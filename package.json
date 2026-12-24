@@ -8,7 +8,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node scripts/ci-check.mjs"
+    "test": "node scripts/ci-check.mjs",
+    "test:api": "node scripts/api-check.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",

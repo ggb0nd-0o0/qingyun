@@ -35,7 +35,10 @@ const S = {
   artState: null, artStateFor: null, // 生成物保存的数据（localStorage 内容）以及它属于哪条对话
   codeView: 'jsx',                    // 「代码」页签：React 项目看 App.jsx 源码还是打包后的文件
   versions: [], versionsFor: null,     // 「版本」页签：这条对话的版本快照列表（以及它属于哪条对话）
-  viewVer: null                        // 正在只读查看的旧版本：{ id, n, label, html }
+  viewVer: null,                       // 正在只读查看的旧版本：{ id, n, label, html }
+  codeFile: 'App.jsx',                 // 「代码」页签：多文件工程里当前正在看的文件
+  abort: null, canceled: false,        // 正在跑的那一轮的取消开关（AbortController）
+  pvErrors: [], pvErrorsFor: null      // 预览页在浏览器里真正跑出来的运行时报错（红条提醒）
 };
 
 const $ = (id) => document.getElementById(id);
@@ -335,18 +338,25 @@ function confirmCardHTML(c, locked) {
 }
 
 function planCardHTML(c, readonly) {
+  const feats = (c.meta && Array.isArray(c.meta.features)) ? c.meta.features : [];
   if (readonly) {
     const roSteps = (c.plan || []).map((s) => `<div class="plan-step done"><span class="num">✓</span><span class="p-text">${esc(s)}</span></div>`).join('');
-    return `<div class="card plan-card"><div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill ok sp">当时确认的</span></div>${roSteps}</div>`;
+    const picked = feats.length ? ((Array.isArray(c.meta && c.meta.featuresPicked) ? c.meta.featuresPicked : feats.map((f) => f.t))) : [];
+    const roFeats = feats.length ? `<div class="feat-block ro"><div class="feat-title">这次要做到的功能</div><div class="feat-ro">${picked.length ? picked.map((t) => esc(t)).join(' · ') : '（这次没有勾选额外功能）'}</div></div>` : '';
+    return `<div class="card plan-card"><div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill ok sp">当时确认的</span></div>${roSteps}${roFeats}</div>`;
   }
   const plan = c.plan || [];
   const canEdit = !S.busy;
+  const picked = Array.isArray(c.meta && c.meta.featuresPicked) ? c.meta.featuresPicked : feats.map((f) => f.t);
+  const pickedSet = new Set(picked.map(String));
+  const featHTML = feats.length ? `<div class="feat-block"><div class="feat-title">这次要做到的功能 <span class="foot-note">勾上的都会写进要求里、必须做到；不想要的取消勾选就行</span></div><div class="feat-list">${feats.map((f, i) => { const on = pickedSet.has(String(f.t)); return `<button class="feat ${on ? 'on' : ''}" data-action="toggle-feature" data-i="${i}" ${canEdit ? '' : 'disabled'} type="button"><span class="fbox">${on ? '✓' : ''}</span>${esc(f.t)}</button>`; }).join('')}</div><div class="foot-note feat-count">已选 ${feats.filter((f) => pickedSet.has(String(f.t))).length} / ${feats.length} 条</div></div>` : '';
   const steps = plan.map((s, i) => `<div class="plan-step"><span class="num">${i + 1}</span><span class="p-text" contenteditable="${canEdit ? 'true' : 'false'}" data-plan-step="${i}" data-placeholder="写你想加的一步…" spellcheck="false">${esc(s)}</span><span class="p-pen">✎</span>${canEdit && plan.length > 1 ? `<button class="p-del" data-action="del-plan-step" data-i="${i}" title="去掉这一步">✕</button>` : ''}</div>`).join('');
   return `<div class="card plan-card">
     <div class="card-head"><span class="ico">▦</span><h4 class="plan-title">执行计划</h4><span class="pill warn sp">可改</span></div>
     <div class="card-sub">点任意一步的文字就能改措辞；不够的话点下面「加一步」补上你自己的步骤（最多 ${PLAN_MAX} 步）；开始后我会按这份计划走。</div>
     ${steps}
     <div class="plan-add-row"><button class="btn ghost sm plan-add" data-action="add-plan-step" ${S.busy || plan.length >= PLAN_MAX ? 'disabled' : ''}>＋ 加一步</button><span class="foot-note">${plan.length} 步${plan.length >= PLAN_MAX ? ' · 最多 ' + PLAN_MAX + ' 步' : ''}</span></div>
+    ${featHTML}
     <div class="card-foot"><span class="foot-note">预计 1–2 分钟 · 大约问几次模型取决于你的模型快慢</span><button class="btn ghost sm" data-action="reset-plan" ${S.busy ? 'disabled' : ''}>恢复默认</button><button class="btn primary sm" data-action="start-run" ${S.busy ? 'disabled' : ''}>开始执行 →</button></div>
   </div>`;
 }
@@ -370,8 +380,8 @@ function deliverCardHTML(c) {
   return `<div class="deliver">
     <div class="deliver-top"><span class="glyph" style="background:${K.accent}">${K.glyph}</span><div><div class="d-kicker">交付卡</div><h4>${esc(c.title || '我的作品')}</h4></div><span class="pill ok">${(meta.changeSummary && meta.changeSummary.length) ? '已更新' : '已保存'}</span></div>
     <p>${esc((tplOf(c) && tplOf(c).desc) || K.label)}</p>
-    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>1 个文件${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span>${meta.stack === 'react' ? '<span>React 组件</span>' : ''}${meta.security ? `<span>${meta.security.ok ? '安全检查通过' : '已加安全策略'}</span>` : ''}<span>可下载</span></div>
-    <div class="deliver-actions"><button class="btn primary sm" data-action="open-tab" data-tab="preview">打开预览</button><button class="btn ghost sm" data-action="open-tab" data-tab="accept">看验收清单</button><button class="btn ghost sm" data-action="download">下载文件</button></div>
+    <div class="chips"><span>${esc(meta.deliverLabel || K.deliver)}</span><span>${meta.stack === 'react' && meta.fileCount ? meta.fileCount + ' 个源码文件' : '1 个文件'}${meta.lines ? ' · ' + meta.lines + ' 行' : ''}</span><span>自己验了 ${(meta.acceptance || []).length} 项</span>${meta.stack === 'react' ? '<span>React 组件' + (meta.fileCount > 1 ? ' · 多文件' : '') + '</span>' : ''}${meta.security ? `<span>${meta.security.ok ? '安全检查通过' : '已加安全策略'}</span>` : ''}<span>可下载</span></div>
+    <div class="deliver-actions"><button class="btn primary sm" data-action="open-tab" data-tab="preview">打开预览</button><button class="btn ghost sm" data-action="open-tab" data-tab="accept">看验收清单</button><button class="btn ghost sm" data-action="download">下载文件</button><button class="btn ghost sm" data-action="download-zip">下载工程包 (.zip)</button></div>
   </div>`;
 }
 
@@ -503,10 +513,13 @@ function composerEnabled(c) {
 function centerHTML() {
   const c = S.conv;
   const enabled = composerEnabled(c);
-  const tip = c.phase === 'draft' ? '' : (S.busy ? '不用盯着 · 做完会出现在右边' : 'Enter 发送 · Shift+Enter 换行');
+  const tip = c.phase === 'draft' ? '' : (S.busy ? '不用盯着 · 做完会出现在右边 · 点右边 ■ 可以随时停下' : 'Enter 发送 · Shift+Enter 换行');
+  const sendBtn = S.busy
+    ? '<button class="send stop" data-action="cancel-run" title="停下来，不做了" aria-label="停止生成"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><rect x="1" y="1" width="10" height="10" rx="2"/></svg></button>'
+    : `<button class="send" data-action="send" ${enabled ? '' : 'disabled'} title="发送" aria-label="发送"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button>`;
   return `<section class="center">
     <div class="tl-scroll" id="tlScroll">${timelineHTML()}</div>
-    <div class="composer"><div class="composer-box"><textarea id="composer" rows="1" placeholder="${esc(composerPlaceholder(c))}" ${enabled ? '' : 'disabled'}>${esc(S.composer)}</textarea><button class="send" data-action="send" ${enabled ? '' : 'disabled'} title="发送" aria-label="发送"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg></button></div><div class="composer-tip">${tip}</div></div>
+    <div class="composer"><div class="composer-box"><textarea id="composer" rows="1" placeholder="${esc(composerPlaceholder(c))}" ${S.busy ? '' : (enabled ? '' : 'disabled')}>${esc(S.composer)}</textarea>${sendBtn}</div><div class="composer-tip">${tip}</div></div>
   </section>`;
 }
 
@@ -541,6 +554,15 @@ const PREVIEW_SHIM = `(function(){
     var ls = mk();
     try { Object.defineProperty(window, 'localStorage', { value: ls, configurable: true }); } catch(e){ try { window.localStorage = ls; } catch(e2){} }
     try { Object.defineProperty(window, 'sessionStorage', { value: mk(), configurable: true }); } catch(e){}
+    // 浏览器里真跑时报错（脚本异常 / 没接住的 Promise 报错）：告诉宿主，在预览上方弹红条
+    try {
+      window.addEventListener('error', function(ev){
+        try { var mm = (ev && (ev.message || (ev.error && ev.error.message))) || '页面脚本出错了'; parent.postMessage({ __qd: 'err', m: String(mm).slice(0, 200) }, '*'); } catch(e){}
+      });
+      window.addEventListener('unhandledrejection', function(ev){
+        try { var r = ev && ev.reason; var mm = (r && (r.message || r)) || '有一个异步操作出错了'; parent.postMessage({ __qd: 'err', m: String(mm).slice(0, 200) }, '*'); } catch(e){}
+      });
+    } catch(e){}
   } catch(e){}
 })();`;
 
@@ -555,10 +577,35 @@ function buildPreviewDoc(html, stateStr) {
 }
 
 let stateSaveTimer = null;
+function pushPvError(cid, msg) {
+  const m = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!m) return;
+  if (S.pvErrorsFor !== cid) { S.pvErrorsFor = cid; S.pvErrors = []; }
+  if (!S.pvErrors.includes(m)) S.pvErrors.push(m);
+  if (S.pvErrors.length > 3) S.pvErrors = S.pvErrors.slice(-3);
+  renderPvErrors();
+}
+function renderPvErrors() {
+  const el = $('pvErr'); if (!el) return;
+  const c = S.conv;
+  const errs = (c && S.pvErrorsFor === c.id && !S.viewVer) ? S.pvErrors : [];
+  if (!errs.length) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = `<span class="pe-ico">!</span><div class="pe-main"><b>页面运行时出了点问题</b><span>${errs.map((m) => esc(m)).join('；')}</span></div><button class="tool-btn" data-action="dismiss-pv-err" type="button">知道了</button>`;
+}
 function bindPreviewState() {
   window.addEventListener('message', (ev) => {
     const d = ev.data;
-    if (!d || d.__qd !== 'state' || typeof d.v !== 'string') return;
+    if (!d) return;
+    // 预览页在浏览器里真跑时报错（window.onerror / 未处理的 Promise 报错）：预览上方弹红条提醒
+    if (d.__qd === 'err' && typeof d.m === 'string') {
+      const fr = $('previewFrame');
+      if (!fr || ev.source !== fr.contentWindow) return;
+      const cc = S.conv; if (!cc || !cc.html || S.viewVer) return;
+      pushPvError(cc.id, d.m);
+      return;
+    }
+    if (d.__qd !== 'state' || typeof d.v !== 'string') return;
     const f = $('previewFrame');
     if (!f || ev.source !== f.contentWindow) return; // 只认预览窗口发来的
     const c = S.conv;
@@ -588,6 +635,7 @@ async function loadArtState(cid) {
 bindPreviewState();
 
 let lastFrameKey = '';
+let lastHtmlKey = '';
 function syncPreviewFrame() {
   const f = $('previewFrame'); const c = S.conv;
   if (!f || !c) return;
@@ -603,6 +651,13 @@ function syncPreviewFrame() {
   if (c.html && S.artStateFor !== c.id) loadArtState(c.id);
   const stateReady = S.artStateFor === c.id;
   const key = c.id + '|' + (c.html ? c.html.length + '|' + c.html.slice(-60) : 'none') + '|' + (stateReady ? 's' + (S.artState || '').length : 'n');
+  const htmlKey = c.id + '|' + (c.html ? c.html.length + '|' + c.html.slice(-60) : 'none');
+  if (htmlKey !== lastHtmlKey) {
+    // 换了一份产物（新生成 / 改了 / 恢复 / 换对话）：上一份的运行时报错就不算数了
+    lastHtmlKey = htmlKey;
+    S.pvErrors = []; S.pvErrorsFor = c.id;
+    renderPvErrors();
+  }
   if (key === lastFrameKey) return;
   lastFrameKey = key;
   f.srcdoc = c.html ? buildPreviewDoc(c.html, stateReady ? S.artState : null) : '<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;color:#999">（还没有可预览的内容）</body></html>';
@@ -622,18 +677,30 @@ function paneCodeHTML(c) {
   if (!c.html) return `<div class="empty-card"><b>还没有可看的文件</b>第一版做好后，这里会出现做好的文件，可以一行行看。右边预览看到的就是它。</div>`;
   const meta = c.meta || {};
   const isReact = meta.stack === 'react' && meta.jsx;
+  const files = isReact
+    ? ((meta.jsxFiles && typeof meta.jsxFiles === 'object' && Object.keys(meta.jsxFiles).length) ? meta.jsxFiles : { 'App.jsx': meta.jsx })
+    : null;
+  const names = files ? Object.keys(files).sort((a, b) => (a === 'App.jsx' ? -1 : b === 'App.jsx' ? 1 : a.localeCompare(b))) : [];
+  // 看哪个：React 工程可以选某个源码文件，或者看打包后的单文件（index.html）
   const view = isReact ? (S.codeView === 'bundle' ? 'bundle' : 'jsx') : 'html';
-  const src = view === 'jsx' ? meta.jsx : c.html;
+  const cur = isReact ? (names.includes(S.codeFile) ? S.codeFile : 'App.jsx') : 'index.html';
+  const src = view === 'bundle' ? c.html : (files ? (files[cur] || files['App.jsx'] || '') : c.html);
   const lines = src.split('\n');
   const kb = (src.length / 1024).toFixed(1);
   const body = lines.map((l, i) => `<div class="code-line"><span class="ln">${i + 1}</span><span class="lc">${esc(l) || ' '}</span></div>`).join('');
-  const seg = isReact ? `<span class="code-seg"><button class="${view === 'jsx' ? 'on' : ''}" data-action="code-view" data-view="jsx" type="button">App.jsx 源码</button><button class="${view === 'bundle' ? 'on' : ''}" data-action="code-view" data-view="bundle" type="button">打包后的文件</button></span>` : '';
-  const fileLabel = view === 'jsx' ? 'App.jsx' : 'index.html';
-  const metaTxt = view === 'jsx' ? `React 19 组件 · ${lines.length} 行 · ${kb} KB` : (isReact ? `单文件 · ${lines.length} 行 · ${kb} KB（含 React 19 运行时）` : `1 个文件 · ${lines.length} 行 · ${kb} KB`);
-  const note = view === 'jsx'
-    ? '这是模型写的 React 组件源码（App.jsx）。交付时它会被连同 React 运行时一起打包成一个单文件 HTML，右边预览看到的就是打包后的效果；后续每次修改都是在这个源码上改。<b>下载的文件</b>是打包后的单文件，不依赖网络。'
-    : (isReact ? '这是打包后的单文件（App.jsx + React 19 运行时内联在里面，压缩过）。它不依赖网络，可以下载、可以分享。切成上面的「App.jsx 源码」能看到可读的组件代码。' : '右边预览看到的就是这个文件，不用安装任何东西。');
-  return `<div class="pane-title-row"><b>文件</b><span class="code-meta">${seg}<span style="font-family:var(--mono);font-size:11px;background:#F1ECE0;border-radius:5px;padding:1px 6px">${fileLabel}</span><span>${metaTxt}</span></span></div><div class="code-box"><pre>${body}</pre></div><p class="pane-note">${note}</p>`;
+  const fileLabel = view === 'bundle' ? 'index.html' : cur;
+  const metaTxt = view === 'bundle'
+    ? `打包后的单文件 · ${lines.length} 行 · ${kb} KB（含 React 19 运行时）`
+    : (isReact ? `React 19 组件 · ${lines.length} 行 · ${kb} KB` : `1 个文件 · ${lines.length} 行 · ${kb} KB`);
+  const note = view === 'bundle'
+    ? '这是打包后的单文件（React 源码 + React 19 运行时内联在里面，压缩过）。它不依赖网络，可以下载、可以分享；左边点某个 .jsx 文件能看可读的组件源码。'
+    : (isReact
+      ? (names.length > 1
+        ? `这个页面拆成了 ${names.length} 个文件（左边是工程文件树，点一下就能看每个文件）。改的时候模型会一起改这些文件；交付时它们会连同 React 运行时打成一个单文件，右边预览看到的就是打包后的效果。<b>「下载工程包」</b>会把全部源码 + 打包好的 index.html + 说明打成一个 .zip。`
+        : '这是模型写的 React 组件源码（App.jsx）。交付时它会被连同 React 运行时一起打包成一个单文件 HTML，右边预览看到的就是打包后的效果；后续每次修改都是在这个源码上改。<b>下载的文件</b>是打包后的单文件，不依赖网络。')
+      : '右边预览看到的就是这个文件，不用安装任何东西。');
+  const tree = files ? `<div class="file-tree"><div class="ft-root">工程文件 · ${names.length + 1}</div>${names.map((n) => `<button class="ft-item ${view === 'jsx' && cur === n ? 'on' : ''}" data-action="code-file" data-file="${esc(n)}" type="button"><span class="ft-ico">▤</span><span class="ft-name">${esc(n)}</span><span class="ft-size">${Math.max(1, Math.round(((files[n] || '').length || 0) / 102.4) / 10)} KB</span></button>`).join('')}<button class="ft-item ${view === 'bundle' ? 'on' : ''}" data-action="code-file" data-file="__bundle__" type="button"><span class="ft-ico">◈</span><span class="ft-name">index.html</span><span class="ft-size">打包后</span></button></div>` : '';
+  return `<div class="pane-title-row"><b>${files ? '工程文件' : '文件'}</b><span class="code-meta"><span class="file-chip">${esc(fileLabel)}</span><span>${metaTxt}</span><button class="btn ghost sm" data-action="download-zip" type="button">下载工程包 (.zip)</button></span></div><div class="code-wrap ${files ? 'has-tree' : ''}">${tree}<div class="code-main"><div class="code-box"><pre>${body}</pre></div></div></div><p class="pane-note">${note}</p>`;
 }
 
 function paneChangesHTML(c) {
@@ -802,6 +869,7 @@ function renderRightPanel() {
   } else {
     $('pvNote').textContent = (c.phase === 'iterating') ? '正在按你的要求修改… 这里先显示修改前的页面，改完会自动更新。' : (c.phase === 'running' ? '' : '');
   }
+  renderPvErrors();
   $('pvStage').classList.toggle('mobile', S.device === 'mobile');
   const cover = $('pvCover');
   const cv = previewCoverHTML(c);
@@ -933,6 +1001,8 @@ async function openConv(id) {
     S.live = null; S.busy = false;
     resetPickedFromConv();
     S.rightTab = 'preview'; S.diffOpen = false; S.composer = '';
+    S.codeView = 'jsx'; S.codeFile = 'App.jsx';
+    S.pvErrors = []; S.pvErrorsFor = null; lastHtmlKey = '';
     S.rightOpen = autoRight(d.conv.phase) || (d.conv.phase === 'error' && !!d.conv.html);
     lastFrameKey = '';
     render('bottom');
@@ -1049,11 +1119,12 @@ function delPlanStep(i) {
 }
 
 async function savePlanIfNeeded() {
-  const c = S.conv; const tpl = tplOf(c);
+  const c = S.conv;
   const plan = (c.plan || []).map((s) => String(s || '').trim()).filter(Boolean);
   if (!plan.length) return;
-  const same = tpl && tpl.plan && plan.length === tpl.plan.length && plan.every((s, i) => s === tpl.plan[i]);
-  if (!same) await api(`/conversations/${c.id}/plan`, { method: 'PATCH', body: { plan } });
+  const body = { plan };
+  if (c.meta && Array.isArray(c.meta.featuresPicked)) body.features = c.meta.featuresPicked;
+  await api(`/conversations/${c.id}/plan`, { method: 'PATCH', body });
 }
 
 async function startRun() {
@@ -1067,6 +1138,10 @@ async function runStream(mode, request) {
   if (S.busy) return;
   const c = S.conv;
   const prev = { phase: c.phase, iterRequest: c.iterRequest };
+  const ac = new AbortController();
+  S.abort = ac; S.canceled = false;
+  // requestId：这一轮的幂等键（网络抖动重发同一个 id，服务端不会重复生成 / 重复扣额度）
+  const requestId = 'r_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
   S.busy = true; S.live = { acts: [], step: 0, total: 5, mode };
   S.rightOpen = true; S.rightTab = 'preview'; S.composer = ''; S.viewVer = null;
   if (mode === 'iterate') { c.phase = 'iterating'; c.iterRequest = request; }
@@ -1075,7 +1150,7 @@ async function runStream(mode, request) {
   render('bottom');
   let ended = false;
   try {
-    const res = await fetch(`/api/conversations/${c.id}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, request }) });
+    const res = await fetch(`/api/conversations/${c.id}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, request, requestId }), signal: ac.signal });
     if (!res.ok || !res.body) {
       const j = await res.json().catch(() => null);
       throw new Error((j && j.error && j.error.message) || '开跑失败了，再试一次');
@@ -1096,16 +1171,35 @@ async function runStream(mode, request) {
     }
     if (!ended) { toast('连接断开了，点「再试一次」继续'); try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {} }
   } catch (e) {
-    const raw = String((e && e.message) || '');
-    const offline = /failed to fetch|networkerror|load failed|network request failed/i.test(raw);
-    toast(offline ? '连接不上服务了：可能是本地开发服务（或网络）断了，重新打开/重启后再点一次「开始执行」' : (raw || '出了点小状况，再试一次看看'));
-    // 请求被拦下或没发出去：把界面恢复到开跑前的样子，把刚才写的要求退回输入框方便改
-    try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {
-      c.phase = prev.phase; c.iterRequest = prev.iterRequest;
+    const aborted = S.canceled || (e && (e.name === 'AbortError' || /abort/i.test(String(e.message || ''))));
+    if (aborted) {
+      // 用户主动停下：等服务器把状态改回来（首轮回到计划、修改回到已完成），已做好的内容不受影响
+      try {
+        let d = null;
+        for (let k = 0; k < 12; k++) {
+          d = await api(`/conversations/${c.id}`);
+          if (d.conv.phase !== 'running' && d.conv.phase !== 'iterating') break;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        if (d) {
+          S.conv = d.conv;
+          if (S.conv.phase === 'running' || S.conv.phase === 'iterating') { S.conv.phase = prev.phase; S.conv.iterRequest = prev.iterRequest; }
+        }
+      } catch { c.phase = prev.phase; c.iterRequest = prev.iterRequest; }
+      if (mode === 'iterate' && request) S.composer = request;
+      toast('已停下 · 这一轮没做完的不算数，已经做好的内容不受影响');
+    } else {
+      const raw = String((e && e.message) || '');
+      const offline = /failed to fetch|networkerror|load failed|network request failed/i.test(raw);
+      toast(offline ? '连接不上服务了：可能是本地开发服务（或网络）断了，重新打开/重启后再点一次「开始执行」' : (raw || '出了点小状况，再试一次看看'));
+      // 请求被拦下或没发出去：把界面恢复到开跑前的样子，把刚才写的要求退回输入框方便改
+      try { const d = await api(`/conversations/${c.id}`); S.conv = d.conv; } catch {
+        c.phase = prev.phase; c.iterRequest = prev.iterRequest;
+      }
+      if (mode === 'iterate' && request) S.composer = request;
     }
-    if (mode === 'iterate' && request) S.composer = request;
   } finally {
-    S.busy = false; S.live = null;
+    S.busy = false; S.live = null; S.abort = null; S.canceled = false;
     if (S.conv) S.rightOpen = autoRight(S.conv.phase) || (S.conv.phase === 'error' && !!S.conv.html);
     render('keep');
   }
@@ -1126,6 +1220,7 @@ function handleRunEvent(ev) {
     toast(data.message || '这次没做成');
   } else if (type === 'done') {
     if (data && data.conv) S.conv = data.conv;
+    if (data && data.aborted) { toast('已停下，已经做好的内容还在'); }
     render('bottom');
     // 左栅的状态胶囊跟着刷新
     refreshProjects().then(() => render('keep')).catch(() => {});
@@ -1360,7 +1455,41 @@ async function action(act, el) {
       });
       break;
     }
-    case 'reload-preview': lastFrameKey = ''; render('keep'); toast('预览已刷新'); break;
+    case 'cancel-run': {
+      if (!S.busy || !S.abort) break;
+      S.canceled = true;
+      try { S.abort.abort(); } catch { /* ignore */ }
+      toast('正在停下…');
+      break;
+    }
+    case 'dismiss-pv-err': S.pvErrors = []; renderPvErrors(); break;
+    case 'toggle-feature': {
+      if (!c || c.phase !== 'plan' || S.busy || !c.meta || !Array.isArray(c.meta.features)) break;
+      const f = c.meta.features[Number(el.dataset.i)]; if (!f) break;
+      const arr = Array.isArray(c.meta.featuresPicked) ? c.meta.featuresPicked.slice() : c.meta.features.map((x) => x.t);
+      const at = arr.indexOf(f.t);
+      if (at >= 0) arr.splice(at, 1); else arr.push(f.t);
+      c.meta.featuresPicked = arr; // 新的数组引用，界面才会重画
+      render('keep');
+      savePlanIfNeeded().catch(() => {});
+      break;
+    }
+    case 'code-file': {
+      if (el.dataset.file === '__bundle__') S.codeView = 'bundle';
+      else { S.codeView = 'jsx'; S.codeFile = el.dataset.file || 'App.jsx'; }
+      render('keep');
+      break;
+    }
+    case 'download-zip': {
+      if (!c || !c.html) { toast('还没有可以下载的工程'); break; }
+      const a = document.createElement('a');
+      a.href = '/api/conversations/' + c.id + '/zip';
+      a.download = '';
+      document.body.appendChild(a); a.click(); a.remove();
+      toast('工程包开始下载了（解压后 index.html 双击就能打开）');
+      break;
+    }
+    case 'reload-preview': lastFrameKey = ''; S.pvErrors = []; render('keep'); toast('预览已刷新'); break;
     case 'new-window': openInNewWindow(); break;
     case 'download': downloadArtifact(); break;
     case 'open-share': openShare(); break;

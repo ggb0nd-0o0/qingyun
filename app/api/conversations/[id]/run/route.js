@@ -7,6 +7,7 @@ import { checkUserInput } from '@/lib/guard.js';
 import { rateLimit } from '@/lib/ratelimit.js';
 import { consumeBuiltinQuota } from '@/lib/quota.js';
 import { newId } from '@/lib/crypto.js';
+import { logEvent, sidTag } from '@/lib/log.js';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -20,6 +21,14 @@ export async function POST(req, ctx) {
   if (!conv) return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: '这条对话已经找不到了' } }, { status: 404 });
 
   const body = await readJson(req);
+  // 幂等键：前端每发起一轮就带一个 requestId。同一个 requestId 已经成功跑完 → 直接回放当前结果
+  // （不调模型、不扣额度、不存新版本）。网络抖动重发 / 手快点两下都不会重复生成。
+  const rid = String(body.requestId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || null;
+  if (rid && conv.phase === 'done' && conv.meta && conv.meta.lastRequestId === rid) {
+    logEvent('run.dup', { sid: sidTag(sid), conv: conv.id, rid });
+    return sseDone(conv);
+  }
+
   let want = body.mode === 'iterate' || body.mode === 'retry' ? body.mode : 'initial';
   let request = String(body.request || '').trim().slice(0, 1200);
 
@@ -58,13 +67,21 @@ export async function POST(req, ctx) {
   // 临时默认模型（平台那把钥匙）有额度护栏：只有用它的时候才计数，用户自己的模型不占
   if (cred.builtin) {
     const q = await consumeBuiltinQuota(req);
-    if (!q.ok) return bad(429, 'QUOTA', q.message);
+    if (!q.ok) {
+      logEvent('quota.blocked', { sid: sidTag(sid), conv: conv.id, mode, rid, reason: q.reason || 'quota' }, 'warn');
+      return bad(429, 'QUOTA', q.message);
+    }
   }
+
+  const t0 = Date.now();
+  // 取消：浏览器断开连接（AbortController.abort）时，req.signal 会触发；流被 cancel() 也一并当作取消
+  const ac = new AbortController();
+  try { if (req.signal) { if (req.signal.aborted) ac.abort(); else req.signal.addEventListener('abort', () => ac.abort(), { once: true }); } } catch { /* ignore */ }
+  let closed = false;
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      let closed = false;
       const send = (type, data) => {
         if (closed) return;
         try { controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type, data })}\n\n`)); } catch { closed = true; }
@@ -75,32 +92,45 @@ export async function POST(req, ctx) {
         if (mode === 'iterate') patch0.iterRequest = request;
         await store.updateConversation(sid, conv.id, patch0);
         send('phase', { phase: runningPhase });
+        logEvent('run.start', { sid: sidTag(sid), conv: conv.id, mode, rid, builtin: !!cred.builtin, model: cred.model });
 
-        const result = await executeRun({ conv, cred, mode, request, signal: req.signal, emit: send });
+        const result = await executeRun({ conv, cred, mode, request, signal: ac.signal, emit: send, requestId: rid });
         const runs = [...(conv.runs || []), result.run];
+        const wallMs = Date.now() - t0;
+        const totals = (result.run && result.run.totals) || {};
 
         if (result.aborted) {
-          await store.updateConversation(sid, conv.id, { phase: mode === 'iterate' ? 'done' : 'plan', runs });
-          send('done', { conv: await store.getConversation(sid, conv.id) });
+          // 用户中途取消：回到开跑前的状态（首轮回到计划、修改回到已完成），已做好的内容不动
+          await store.updateConversation(sid, conv.id, { phase: mode === 'iterate' ? 'done' : 'plan', runs, error: null });
+          logEvent('run.aborted', { sid: sidTag(sid), conv: conv.id, mode, rid, ms: wallMs, calls: totals.calls || 0 });
+          send('done', { conv: await store.getConversation(sid, conv.id), aborted: true });
           return;
         }
         if (result.ok) {
-          const patch = { phase: 'done', html: result.html, meta: result.meta, runs, error: null };
+          const meta = { ...result.meta, lastRequestId: rid || (result.meta && result.meta.lastRequestId) || null };
+          const patch = { phase: 'done', html: result.html, meta, runs, error: null };
           if (mode === 'iterate') patch.iterRequest = request;
           await store.updateConversation(sid, conv.id, patch);
           // 版本快照：每次成功的生成 / 修改都存一份（最近 10 个），「版本」页签可以回看与恢复
           try {
             const label = mode === 'iterate' ? String((result.meta.changeSummary && result.meta.changeSummary[0]) || request || '继续修改').slice(0, 48) : '第一版';
             await store.addVersion({ id: newId('v'), convId: conv.id, sid, label, html: result.html, meta: result.meta, createdAt: Date.now() });
-          } catch (e) { console.error('[qingyun] 保存版本快照失败:', e && e.message ? e.message : e); }
+          } catch (e) { logEvent('version.save_fail', { sid: sidTag(sid), conv: conv.id, msg: e && e.message ? e.message : String(e) }, 'error'); }
+          const ver = result.meta && result.meta.verification;
+          logEvent('run.done', {
+            sid: sidTag(sid), conv: conv.id, mode, rid, ms: wallMs, calls: totals.calls || 0, tokens: totals.tokens || 0,
+            htmlBytes: result.html.length, files: (result.meta && result.meta.fileCount) || 1,
+            ver: ver && ver.total ? `${ver.passed}/${ver.total}` : null
+          });
           send('done', { conv: await store.getConversation(sid, conv.id) });
         } else {
           await store.updateConversation(sid, conv.id, { phase: 'error', error: result.error, runs, ...(mode === 'iterate' ? { iterRequest: request } : {}) });
+          logEvent('run.fail', { sid: sidTag(sid), conv: conv.id, mode, rid, ms: wallMs, code: (result.error && result.error.code) || 'UNKNOWN' }, 'warn');
           send('error', result.error);
           send('done', { conv: await store.getConversation(sid, conv.id) });
         }
       } catch (e) {
-        console.error('[qingyun] run 出错:', e && e.stack ? e.stack : e);
+        logEvent('run.error', { sid: sidTag(sid), conv: conv.id, mode, rid, msg: e && e.message ? e.message : String(e) }, 'error');
         try {
           await store.updateConversation(sid, conv.id, {
             phase: 'error', error: { code: 'INTERNAL', message: '做的时候出了点小状况，已经做好的内容没受影响，再试一次看看', retryable: true }
@@ -112,7 +142,8 @@ export async function POST(req, ctx) {
         closed = true;
         try { controller.close(); } catch {}
       }
-    }
+    },
+    cancel() { closed = true; ac.abort(); }
   });
 
   return new Response(stream, {
@@ -127,4 +158,11 @@ export async function POST(req, ctx) {
   function bad(status, code, message) {
     return Response.json({ ok: false, error: { code, message } }, { status });
   }
+}
+
+/** 幂等回放：直接回一个只有 done 的 SSE（和正常跑完的事件格式一样） */
+function sseDone(conv) {
+  return new Response(`data: ${JSON.stringify({ type: 'done', data: { conv, dup: true } })}\n\n`, {
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-QD-Dup': '1' }
+  });
 }

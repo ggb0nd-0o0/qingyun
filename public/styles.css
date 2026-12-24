@@ -746,3 +746,45 @@ html, body { height: 100%; overflow: hidden; }
 .ver-time { font-size: 11.5px; color: var(--muted); margin-left: 2px; }
 .ver-label { font-size: 12.5px; color: var(--ink-2); margin-top: 3px; line-height: 1.55; }
 .ver-actions { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+
+/* ---------- 预览页运行时报错红条 ---------- */
+.pv-err { display: flex; align-items: flex-start; gap: 8px; margin: 6px 14px 0; padding: 8px 10px; border-radius: 9px; background: #FBEAE5; border: 1px solid #E7B8AA; color: #8F3A26; font-size: 12px; line-height: 1.6; }
+.pv-err[hidden] { display: none; }
+.pv-err .pe-ico { flex: none; width: 18px; height: 18px; border-radius: 50%; background: #B4462F; color: #fff; font-weight: 700; font-size: 11px; display: grid; place-items: center; margin-top: 1px; }
+.pv-err .pe-main { flex: 1; min-width: 0; }
+.pv-err .pe-main b { display: block; font-size: 12.5px; }
+.pv-err .pe-main span { word-break: break-word; }
+
+/* ---------- 生成中：停下按钮 ---------- */
+.send.stop { background: #B4462F; }
+.send.stop:hover { background: #94351F; }
+
+/* ---------- 计划：功能清单勾选 ---------- */
+.feat-block { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.feat-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.feat-title .foot-note { font-weight: 400; font-size: 11.5px; color: var(--muted); margin-left: 4px; }
+.feat-list { display: flex; flex-wrap: wrap; gap: 7px; }
+.feat { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); background: transparent; border-radius: 999px; padding: 5px 11px 5px 8px; font: inherit; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+.feat:hover { border-color: var(--green); color: var(--green-deep); }
+.feat.on { background: var(--green-soft); border-color: var(--green); color: var(--green-deep); font-weight: 600; }
+.feat .fbox { width: 15px; height: 15px; border-radius: 4px; border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 10px; background: #FFFDF8; flex: none; }
+.feat.on .fbox { background: var(--green); border-color: var(--green); color: #fff; }
+.feat:disabled { opacity: .6; cursor: default; }
+.feat-count { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+.feat-block.ro { margin-top: 8px; }
+.feat-block.ro .feat-title { font-size: 12px; color: var(--muted); font-weight: 500; margin-bottom: 4px; }
+.feat-ro { font-size: 12.5px; color: var(--ink-2); line-height: 1.7; }
+
+/* ---------- 代码页签：工程文件树 ---------- */
+.code-wrap { display: flex; gap: 10px; align-items: stretch; }
+.code-wrap.has-tree { align-items: flex-start; }
+.code-main { flex: 1; min-width: 0; }
+.file-tree { flex: none; width: 172px; background: #FBF8F0; border: 1px solid var(--line); border-radius: 11px; padding: 7px; display: flex; flex-direction: column; gap: 2px; }
+.ft-root { font-size: 10.5px; color: var(--muted); padding: 2px 5px 6px; letter-spacing: .3px; }
+.ft-item { display: flex; align-items: center; gap: 5px; border: 0; background: transparent; border-radius: 7px; padding: 5px 6px; font: inherit; font-size: 11.5px; color: var(--ink-2); cursor: pointer; text-align: left; }
+.ft-item:hover { background: #F1ECE0; }
+.ft-item.on { background: var(--green-soft); color: var(--green-deep); font-weight: 600; }
+.ft-ico { flex: none; font-size: 10px; color: var(--muted); }
+.ft-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11px; }
+.ft-size { flex: none; font-size: 10px; color: var(--muted); }
+.file-chip { font-family: var(--mono); font-size: 11px; background: #F1ECE0; border-radius: 5px; padding: 1px 6px; }

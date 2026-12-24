@@ -35,3 +35,8 @@ jobs:
         run: npm run build
         env:
           QD_TEST_LLM: mock
+      - name: 接口集成测试（真实 next start + mock 模型：全流程 / 取消 / 幂等 / 版本 / ZIP / React 多文件）
+        working-directory: src
+        run: node scripts/api-check.mjs
+        env:
+          QD_TEST_LLM: mock

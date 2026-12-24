@@ -3,10 +3,11 @@
 import assert from 'node:assert/strict';
 import { checkUserInput, hardenHtml, securitySummary } from '../lib/guard.js';
 import { validateHtml, normalizeHtml, parseIterate, diffOps } from '../lib/runtime.js';
-import { detectReact, buildReactHtml, normalizeJsx, checkReactSource } from '../lib/react.js';
+import { detectReact, buildReactHtml, normalizeJsx, checkReactSource, parseJsxFiles, mergeJsxFiles, filesPrompt } from '../lib/react.js';
+import { makeZip, zipEntries, crc32 } from '../lib/zip.js';
 import { smokeRun } from '../lib/sandbox.js';
 import { probeControls, stepsMessages, parseSteps, runSteps, persistCheck } from '../lib/verify.js';
-import { answerText, choicesText } from '../lib/runtime.js';
+import { answerText, choicesText, featuresPicked, featuresText } from '../lib/runtime.js';
 
 let passed = 0;
 const ok = (name) => { passed++; console.log('  ✓ ' + name); };
@@ -133,5 +134,60 @@ const kbRun = await runSteps(kbPage, [{ action: 'fill', selector: '#f', value: '
 assert.equal(kbRun.passed, 3, '回车添加应通过：' + JSON.stringify(kbRun.results));
 ok('键盘动作：key 步骤派给指定输入框（Enter 触发它自己的监听）');
 
+
+// 8) 多文件 React 工程：解析 [[FILE:路径]] → 跨文件 import 打包 → 静态检查（缺文件 / 乱 import）
+const multiRaw = `[[FILE:App.jsx]]
+import { useMemo, useState } from 'react';
+import Row from './components/Row';
+export default function App() { const [n, setN] = useState(1); const d = useMemo(() => n * 2, [n]); return (<div><button onClick={() => setN(n + 1)}>加一</button><Row v={d} /></div>); }
+[[FILE:components/Row.jsx]]
+import React from 'react';
+export default function Row({ v }) { return <p>翻倍后：{v}</p>; }
+`;
+const pf = parseJsxFiles(multiRaw);
+assert.equal(pf.multi, true);
+assert.deepEqual(Object.keys(pf.files).sort(), ['App.jsx', 'components/Row.jsx']);
+const one = parseJsxFiles('```jsx\nimport { useState } from \'react\';\nexport default function App(){ return <div>hi</div>; }\n```');
+assert.equal(one.multi, false);
+assert.deepEqual(Object.keys(one.files), ['App.jsx']);
+const multiBuilt = await buildReactHtml(pf.files);
+assert.equal(validateHtml(multiBuilt.html, 'web').ok, true);
+assert.ok(multiBuilt.js.includes('翻倍后'), '子组件被打进同一个包');
+const sbMulti = await smokeRun(hardenHtml(multiBuilt.html), 'web');
+assert.equal(sbMulti.ok, true, '多文件 React 能在沙箱里跑：' + sbMulti.errors.join('；'));
+assert.ok(sbMulti.rendered > 0);
+// 合并：模型只回了 App.jsx（没带标记）→ 视为整体重写；带了标记 → 覆盖同名文件、保留其它
+const merged1 = mergeJsxFiles(pf.files, parseJsxFiles('export default function App(){ return <div>whole</div>; }'));
+assert.deepEqual(Object.keys(merged1), ['App.jsx']);
+const merged2 = mergeJsxFiles(pf.files, parseJsxFiles('[[FILE:components/Row.jsx]]\nimport React from \'react\';\nexport default function Row(){ return <b>新行</b>; }\n'));
+assert.deepEqual(Object.keys(merged2).sort(), ['App.jsx', 'components/Row.jsx']);
+assert.ok(merged2['components/Row.jsx'].includes('新行') && merged2['App.jsx'].includes('Row'));
+// 静态检查：相对 import 找不到文件 / import 了别的包 / App.jsx 没 export default
+assert.ok(checkReactSource({ 'App.jsx': pf.files['App.jsx'] }).some((x) => /找不到对应文件/.test(x)));
+assert.ok(checkReactSource({ 'App.jsx': "import axios from 'axios'; export default function App(){ return <div/>; }" }).some((x) => /不允许的模块/.test(x)));
+assert.ok(checkReactSource({ 'App.jsx': "import React from 'react'; export default function App(){ return <div/>; }", 'components/X.jsx': "export default function X(){ return <i/>; }" }).length === 0);
+assert.ok(filesPrompt(pf.files).includes('[[FILE:components/Row.jsx]]'));
+ok('多文件 React：解析标记 / 跨文件 import 打包并沙箱实跑 / 合并规则 / 缺文件与乱 import 能查出来');
+
+// 9) ZIP 工程包：标准 zip（能读回目录、crc 对得上、内容不丢）
+const zip = makeZip([{ name: 'App.jsx', data: 'export default function App(){ return <div/>; }' }, { name: 'components/Row.jsx', data: 'hello 你好' }, { name: 'index.html', data: '<!DOCTYPE html><html></html>' }]);
+assert.equal(zip.readUInt32LE(0), 0x04034b50);
+const zent = zipEntries(zip);
+assert.deepEqual(zent.map((z) => z.name), ['App.jsx', 'components/Row.jsx', 'index.html']);
+assert.equal(zent[1].size, Buffer.byteLength('hello 你好'));
+assert.equal(zent[1].crc, crc32(Buffer.from('hello 你好')));
+assert.equal(crc32(Buffer.from('123456789')), 0xCBF43926, '标准 CRC32 校验值');
+const nlen = zip.readUInt16LE(26);
+const first = zip.slice(30 + nlen, 30 + nlen + zip.readUInt32LE(18)).toString('utf8');
+assert.ok(first.includes('export default function App'));
+ok('ZIP 工程包：目录 / UTF-8 文件名 / CRC32 / 内容读得回来');
+
+// 10) 生成前的功能清单：勾了的写进提示词，没勾的不算数
+const convF = { meta: { features: [{ t: '数据保存在本机，刷新不丢' }, { t: '手机上也要好用' }, { t: '可以按状态筛选' }], featuresPicked: ['数据保存在本机，刷新不丢', '可以按状态筛选'] } };
+assert.deepEqual(featuresPicked(convF), ['数据保存在本机，刷新不丢', '可以按状态筛选']);
+assert.ok(featuresText(convF).includes('1. 数据保存在本机，刷新不丢') && !featuresText(convF).includes('手机上也要好用'));
+assert.deepEqual(featuresPicked({ meta: { features: convF.meta.features, featuresPicked: [] } }), [], '全部取消勾选时一条都不给');
+assert.deepEqual(featuresPicked({ meta: { features: convF.meta.features } }), ['数据保存在本机，刷新不丢', '手机上也要好用', '可以按状态筛选'], '没有 featuresPicked 时默认全选');
+ok('功能清单：勾选结果决定写进提示词的内容');
 
 console.log(`\nci-check 全部通过（${passed} 组断言）`);

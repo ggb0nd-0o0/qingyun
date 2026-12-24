@@ -15,6 +15,14 @@ export const PATCH = handle(async (req, ctx) => {
   if (!Array.isArray(body.plan)) throw new ApiError(400, 'BAD_PLAN', '计划格式不对');
   const plan = body.plan.slice(0, 8).map((s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 160)).filter(Boolean);
   if (!plan.length) throw new ApiError(400, 'BAD_PLAN', '计划不能是空的');
-  await store.updateConversation(sid, id, { plan });
-  return ok({ plan });
+  const patch = { plan };
+  // 功能清单勾选：只接受清单里本来就有的条目（不让随便塞文字进提示词）
+  if (Array.isArray(body.features)) {
+    const all = (conv.meta && Array.isArray(conv.meta.features)) ? conv.meta.features : [];
+    const okSet = new Set(all.map((f) => String(f.t)));
+    const picked = [...new Set(body.features.map((x) => String(x || '').trim().slice(0, 30)).filter((x) => okSet.has(x)))].slice(0, 8);
+    patch.meta = { ...(conv.meta || {}), featuresPicked: picked };
+  }
+  await store.updateConversation(sid, id, patch);
+  return ok({ plan, featuresPicked: patch.meta ? patch.meta.featuresPicked : undefined });
 });
