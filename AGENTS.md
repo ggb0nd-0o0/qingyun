@@ -3,7 +3,7 @@
 ## 项目：青云 — Atoms 风格 Demo（AI 创作工坊）
 - 目标：Atoms 风格的可运行 Demo：6–8h 核心闭环 + 延展能力「运行可观测」，交付免注册在线链接。产品名「青云」，副标「AI 创作工坊」；**不只做网页应用**：产物分四种——网页应用 / PPT 演示 / 文档 / 表格。视觉 = Proma 三栏壳 + 豆瓣纸感与绿色。
 - 形态（已定）：单 Next.js 应用 + Neon Postgres + Vercel Hobby（函数上限 300s，SSE 可用）；生成物为单文件 HTML，放 `sandbox="allow-scripts"` iframe 预览。
-- 红线：**平台不内置任何模型**（BYOK，用户自带 OpenAI 兼容 Key，可配多个模型并指定默认）；Key 仅服务端调用、AES-256-GCM 加密存库，绝不进前端、日志、项目数据或 Git；示例项目为真实生成快照，访客无 Key 也能浏览；分享页只读且不触发模型调用。**临时例外（2026-12-24 起，后续会删）**：`lib/builtin.js` 存一份用 APP_SECRET 加密的「临时默认模型」钥匙（Kimi `kimi-k2.7-code-highspeed`），用户自己没连模型时才回落使用，连了就用用户的；明文钥匙绝不入库/前端/日志，`/api/me` 只回模型名与地址；关闭设 `QD_BUILTIN_OFF=1` 或清空 `keyEnc`（步骤见 docs/05）。
+- 红线：**平台不内置任何模型**（BYOK，用户自带 OpenAI 兼容 Key，可配多个模型并指定默认）；Key 仅服务端调用、AES-256-GCM 加密存库，绝不进前端、日志、项目数据或 Git；示例项目为真实生成快照，访客无 Key 也能浏览；分享页只读且不触发模型调用。**临时例外（2026-12-24 起，后续会删）**：`lib/builtin.js` 存一份用 APP_SECRET 加密的「临时默认模型」钥匙（DeepSeek `deepseek-flash`），用户自己没连模型时才回落使用，连了就用用户的；明文钥匙绝不入库/前端/日志，`/api/me` 只回模型名与地址；关闭设 `QD_BUILTIN_OFF=1` 或清空 `keyEnc`（步骤见 docs/05）。
 - 安全红线：所有用户文本（起手/首句/自选「其他」/修改要求）先过 `lib/guard.js` 的 `checkUserInput`（拒绝时给大白话，反诈/科普等防御性内容放行）；生成或修改的 HTML 一律经 `hardenHtml` 注入 CSP（`default-src 'none'`）后才入库/预览/分享，`meta.security = securitySummary(html)` 展示在验收页；旧数据由 `backfillSecurity` 在 `/api/me` 补齐；接口用 `lib/ratelimit.js` 限流；站点级安全响应头在 `next.config.mjs` 的 `headers()`（nosniff / Referrer-Policy / Permissions-Policy / 分享页 noindex）；依据与边界见 `docs/04-安全调研与设计.md`，交付说明与路线图见 `docs/05-交付说明与路线图.md`。
 - 文案红线：界面面向所有用户，**不出现技术术语**（统一说：访问钥匙 / 服务地址 / 安全预览 / 大约多少字 / 做了几步）；英文工具名只在「开发者」视图显示。对照表见 `docs/02` 第三节。
 - 不做（Demo 范围外）：云沙箱执行命令/终端、真部署/支付/OAuth、多租户 RBAC、计费积分、常驻异步任务（Vercel Hobby 无常驻进程）。
