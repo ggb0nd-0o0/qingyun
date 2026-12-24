@@ -3,6 +3,8 @@ const nextConfig = {
   poweredByHeader: false,
   // 测试时可用 QD_DIST_DIR 把构建产物放到别的目录，避免影响正在运行的开发服务
   distDir: process.env.QD_DIST_DIR || '.next',
+  // 这两个包带原生二进制 / 动态加载，交给 Node 直接 require，不打进服务端 bundle
+  serverExternalPackages: ['esbuild', 'jsdom'],
   // 站点级安全响应头（生成物自己的严格策略由 lib/guard.js 注入到文件里，这里管应用本身）
   async headers() {
     return [
