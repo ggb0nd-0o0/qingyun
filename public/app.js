@@ -21,7 +21,7 @@ const S = {
   tplCat: 'all',
   prompt: '', selectedTpl: null,
   templates: {}, tplOrder: [], kinds: {}, kindOrder: [],
-  projects: [], creds: [], defaultCredId: null,
+  projects: [], creds: [], defaultCredId: null, builtin: null,
   project: null, conv: null,
   picked: {},              // 澄清题当前选中的选项下标
   busy: false, live: null, // 生成中：{ acts: [], step, total, mode }
@@ -68,6 +68,9 @@ async function api(path, opts = {}) {
 
 const credsOf = () => S.creds;
 const defaultCred = () => S.creds.find((c) => c.id === S.defaultCredId) || S.creds[0] || null;
+// 平台临时默认模型（临时配置）：用户自己没连模型时才会生效；连上自己的后优先用用户自己的
+const usingBuiltin = () => !S.creds.length && !!S.builtin;
+const hasModel = () => !!defaultCred() || usingBuiltin();
 const tplOf = (c) => (c && S.templates[c.tplId]) || null;
 const kindOf = (c) => (c && c.kind) || 'web';
 const kindInfo = (c) => S.kinds[kindOf(c)] || { label: '产物', deliver: '一个能直接打开的文件', glyph: '云', accent: '#2F7A4F', tint: '#E6EFE2' };
@@ -100,7 +103,7 @@ async function boot() {
   try {
     const [t, me] = await Promise.all([api('/templates'), api('/me')]);
     S.templates = t.templates; S.tplOrder = t.tplOrder; S.kinds = t.kinds; S.kindOrder = t.kindOrder;
-    S.projects = me.projects; S.creds = me.credentials; S.defaultCredId = me.defaultCredId;
+    S.projects = me.projects; S.creds = me.credentials; S.defaultCredId = me.defaultCredId; S.builtin = me.builtin || null;
     S.ready = true; S.bootError = null;
     render();
     // 刷新后回到刚才那条对话：前面的原话、选择、确认单、计划和交付记录都还在
@@ -120,8 +123,11 @@ async function boot() {
  * ========================================================================= */
 function modelBtnHTML() {
   const d = defaultCred();
-  const label = d ? '模型 · ' + (S.creds.length > 1 ? d.model + ' 等 ' + S.creds.length + ' 个' : d.model) : '连接模型';
-  return `<button class="model-btn ${d ? '' : 'off'}" data-action="open-model" title="青云自己不提供模型：用你在模型平台申请的访问钥匙，可以连多个模型"><span class="dot"></span><span>${esc(label)}</span></button>`;
+  let label, off, tip;
+  if (d) { label = '模型 · ' + (S.creds.length > 1 ? d.model + ' 等 ' + S.creds.length + ' 个' : d.model); off = ''; tip = '用的是你连接自己的模型；点这里可以管理、换钥匙或再连一个'; }
+  else if (usingBuiltin()) { label = '模型 · 临时默认 · ' + S.builtin.model; off = ''; tip = '现在用的是平台临时默认模型，可以直接开工；点这里可以换成你自己的访问钥匙'; }
+  else { label = '连接模型'; off = 'off'; tip = '青云自己不提供模型：用你在模型平台申请的访问钥匙，可以连多个模型'; }
+  return `<button class="model-btn ${off}" data-action="open-model" title="${esc(tip)}"><span class="dot"></span><span>${esc(label)}</span></button>`;
 }
 
 function renderChrome() {
@@ -182,6 +188,9 @@ function renderRail() {
 function noticeHTML() {
   const d = defaultCred();
   if (!d) {
+    if (usingBuiltin()) {
+      return `<div class="notice-card ok"><span class="n-ico">✓</span><div class="n-text"><b>可以直接开工 · 现在用的是平台临时默认模型（${esc(S.builtin.model)}）</b>。想换成你自己的模型，点右边就能换。</div><button class="btn ghost sm" data-action="open-model">换成我的模型</button></div>`;
+    }
     return `<div class="notice-card"><span class="n-ico">⚿</span><div class="n-text"><b>还没连接模型。</b>青云自己不提供模型——填上你在模型平台申请的访问钥匙，就能开工。</div><button class="btn primary sm" data-action="open-model">去连接</button></div>`;
   }
   const more = S.creds.length > 1 ? `（共 ${S.creds.length} 个，默认用 ${esc(d.model)}）` : '';
@@ -206,7 +215,7 @@ function homeHTML() {
       <p class="sub">网页应用、PPT、文档、表格都行：先问清 3 个关键选择，给一份你能改的计划，再动手做。做完直接点着试——不满意就接着说，它会直接帮你改好。</p>
       <div class="prompt-card">
         <textarea id="homePrompt" rows="2" placeholder="比如：帮我做一个周末市集报名页 / 一份新品发布会 PPT / 一张活动预算表…">${esc(S.prompt)}</textarea>
-        <div class="prompt-foot"><span class="prompt-hint ${dc ? '' : 'off'}"><span class="dot"></span>${dc ? '用你的模型 · 默认 ' + esc(dc.model) + (S.creds.length > 1 ? '（共 ' + S.creds.length + ' 个）' : '') : '还没连接模型（先连上就能开工，左边的示例项目可以直接看）'}</span><span class="grow"></span><button class="btn primary" data-action="start">开始创造 →</button></div>
+        <div class="prompt-foot"><span class="prompt-hint ${dc || usingBuiltin() ? '' : 'off'}"><span class="dot"></span>${dc ? '用你的模型 · 默认 ' + esc(dc.model) + (S.creds.length > 1 ? '（共 ' + S.creds.length + ' 个）' : '') : (usingBuiltin() ? '临时默认模型 · ' + esc(S.builtin.model) + '（可直接开始）' : '还没连接模型（先连上就能开工，左边的示例项目可以直接看）')}</span><span class="grow"></span><button class="btn primary" data-action="start">开始创造 →</button></div>
       </div>
       <div class="hero-foot"><span>不用装软件</span><span>做出来的东西放心点开</span><span>你填的访问钥匙别人看不到</span></div>
     </div>
@@ -665,8 +674,8 @@ function renderModal() {
     const presets = PRESET_ORDER.map((k) => `<button class="preset ${cfg.preset === k ? 'on' : ''}" data-action="pick-preset" data-preset="${k}" type="button">${PRESETS[k].label}</button>`).join('');
     const chips = (cfg.models && cfg.models.length) ? `<div class="model-chips">${cfg.models.map((m) => `<button data-action="pick-model" data-model="${esc(m)}" type="button">${esc(m)}</button>`).join('')}</div>` : '';
     const tline = cfg.testing ? `<div class="test-line"><span class="spinner"></span> 正在试着连接…</div>` : (cfg.msg ? `<div class="test-line ${cfg.msgType}">${cfg.msgType === 'ok' ? '✓' : '!'} ${esc(cfg.msg)}</div>` : `<div class="test-line">还没试过能不能连上</div>`);
-    const title = editing ? '给「' + esc(editing.model) + '」换一把访问钥匙' : (S.creds.length ? '再连一个模型' : '连接你的模型');
-    const saveLabel = S.creds.length ? '保存' : '保存并开始';
+    const title = editing ? '给「' + esc(editing.model) + '」换一把访问钥匙' : (S.creds.length ? '再连一个模型' : (usingBuiltin() ? '换成你自己的模型' : '连接你的模型'));
+    const saveLabel = S.creds.length ? '保存' : (usingBuiltin() ? '保存并换成我的模型' : '保存并开始');
     form = `<div class="add-form ${S.creds.length ? '' : 'first'}">
       <div class="add-title">${title}</div>
       <label class="form-label">用哪家的模型</label><div class="preset-row">${presets}</div>
@@ -679,7 +688,7 @@ function renderModal() {
   }
 
   root.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true">
-    <div class="modal-head"><span class="m-ico">⚿</span><div><h3>模型</h3><p>青云自己不提供模型。填上你自己的访问钥匙，就能用你自己的模型账号；可以连多个，并指定一个默认。</p></div><button class="modal-x" data-action="close-modal" aria-label="关闭">×</button></div>
+    <div class="modal-head"><span class="m-ico">⚿</span><div><h3>模型</h3><p>${usingBuiltin() ? '现在用的是平台临时默认模型 ' + esc(S.builtin.model) + '，可以直接开工；连上你自己的访问钥匙并保存后，就优先用你的（可以连多个，并指定默认）。' : '青云自己不提供模型。填上你自己的访问钥匙，就能用你自己的模型账号；可以连多个，并指定一个默认。'}</p></div><button class="modal-x" data-action="close-modal" aria-label="关闭">×</button></div>
     <div class="modal-body">
       ${S.pendingStart ? '<div class="modal-tip">开工前，先连上你自己的模型：青云自己不提供模型，用的是你自己的模型账号。</div>' : ''}
       ${S.creds.length ? `<div class="conn-list">${cards}</div>` : ''}
@@ -802,7 +811,7 @@ async function doStart() {
   const text = (S.prompt || '').trim();
   if (!text) { toast('先用一句话说说你想做什么'); const ta = $('homePrompt'); if (ta) ta.focus(); return; }
   let tplId = S.selectedTpl && S.templates[S.selectedTpl] && text === S.templates[S.selectedTpl].prompt ? S.selectedTpl : null;
-  if (!S.creds.length) { S.pendingStart = { kind: 'home', text, tplId }; openModelModal(true); return; }
+  if (!hasModel()) { S.pendingStart = { kind: 'home', text, tplId }; openModelModal(true); return; }
   try {
     S.view = 'workspace'; // 短暂切换，避免用户在等待时重复点击
     await createFromStart(text, tplId);
@@ -812,7 +821,7 @@ async function doStart() {
 async function pickTemplate(tplId) {
   const tpl = S.templates[tplId];
   if (!tpl) return;
-  if (!S.creds.length) { S.pendingStart = { kind: 'template', tplId }; openModelModal(true); return; }
+  if (!hasModel()) { S.pendingStart = { kind: 'template', tplId }; openModelModal(true); return; }
   try { await createFromStart(tpl.prompt, tplId); } catch (e) { toast(e.message); }
 }
 
@@ -873,7 +882,7 @@ async function savePlanIfNeeded() {
 
 async function startRun() {
   if (S.busy || !S.conv) return;
-  if (!S.creds.length) { toast('还没连上你自己的模型，先连一个再开工'); openModelModal(true); return; }
+  if (!hasModel()) { toast('还没连上你自己的模型，先连一个再开工'); openModelModal(true); return; }
   try { await savePlanIfNeeded(); } catch (e) { /* 保存失败不挡着开跑 */ }
   await runStream('initial', '');
 }
@@ -957,7 +966,7 @@ async function doSend() {
   const text = (S.composer || '').trim();
   if (c.phase === 'draft') {
     if (!text) { toast('说说你想做什么吧'); const ta = $('composer'); if (ta) ta.focus(); return; }
-    if (!S.creds.length) { S.pendingStart = { kind: 'draft', text }; openModelModal(true); return; }
+    if (!hasModel()) { S.pendingStart = { kind: 'draft', text }; openModelModal(true); return; }
     try {
       const d = await api(`/conversations/${c.id}/message`, { method: 'POST', body: { text } });
       S.conv = d.conv; S.projects = d.projects; S.composer = '';
@@ -969,12 +978,12 @@ async function doSend() {
   }
   if (c.phase === 'done') {
     if (!text) { toast('先说说想改哪里，比如：把主色换成橙一点'); const ta = $('composer'); if (ta) ta.focus(); return; }
-    if (!S.creds.length) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); return; }
+    if (!hasModel()) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); return; }
     await runStream('iterate', text);
     return;
   }
   if (c.phase === 'error') {
-    if (!S.creds.length) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); return; }
+    if (!hasModel()) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); return; }
     await runStream('retry', text);
   }
 }
@@ -1123,7 +1132,7 @@ async function action(act, el) {
     case 'demo-iterate':
       if (c && c.phase === 'done' && !S.busy) {
         const text = el.dataset.text || '把主色换成暖橙，再加一个往期回顾区块';
-        if (!S.creds.length) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); break; }
+        if (!hasModel()) { toast('还没连上你自己的模型，先连一个'); openModelModal(true); break; }
         runStream('iterate', text);
       }
       break;
