@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { checkUserInput, hardenHtml, securitySummary } from '../lib/guard.js';
 import { validateHtml, normalizeHtml, parseIterate, diffOps } from '../lib/runtime.js';
-import { detectReact, buildReactHtml, normalizeJsx } from '../lib/react.js';
+import { detectReact, buildReactHtml, normalizeJsx, checkReactSource } from '../lib/react.js';
 import { smokeRun } from '../lib/sandbox.js';
 import { answerText, choicesText } from '../lib/runtime.js';
 
@@ -69,6 +69,10 @@ assert.equal(v.ok, true, '打包后的 HTML 要能通过校验：' + v.issues.jo
 assert.ok(built.js.length > 150000 && /createRoot/.test(built.js), 'React 运行时被打进单文件');
 assert.ok(!/https?:\/\/[^\s"']+\.js/i.test(built.html), '不引用外部脚本');
 await assert.rejects(() => buildReactHtml('<!DOCTYPE html><html><body>not jsx</body></html>'), /不是 App\.jsx|HTML/);
+// 用了 Hook 却没 import：源码静态检查要能识别（并交给修复循环）
+assert.ok(/useMemo/.test(checkReactSource('export default function App(){ const x = useMemo(() => 1, []); return <div>{x}</div>; }').join('；')));
+assert.equal(checkReactSource('import { useMemo } from \x27react\x27; export default function App(){ const x = useMemo(() => 1, []); return <div>{x}</div>; }').length, 0);
+await assert.rejects(() => buildReactHtml('export default function App(){ const x = useMemo(() => 1, []); return <div>{x}</div>; }'), /useMemo/);
 ok('React：检测 / 转译打包（含运行时）/ 产物通过单文件校验 / 拒绝 HTML 混入');
 
 // 6) 服务端沙箱：真跑一遍（含 localStorage + 点击）
