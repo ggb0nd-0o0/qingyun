@@ -5,6 +5,11 @@ const nextConfig = {
   distDir: process.env.QD_DIST_DIR || '.next',
   // 这两个包带原生二进制 / 动态加载，交给 Node 直接 require，不打进服务端 bundle
   serverExternalPackages: ['esbuild', 'jsdom'],
+  // 把 React 运行时 / esbuild / jsdom 打进 API 函数的依赖里（React 打包与服务端沙箱在函数里执行）
+  outputFileTracingIncludes: {
+    // 用 /api/** 匹配（不要写 [id]，方括号在 glob 里是字符类，匹配不到）；把 React 运行时 / esbuild / jsdom 打进 API 函数
+    '/api/**': ['./node_modules/react/**/*', './node_modules/react-dom/**/*', './node_modules/scheduler/**/*', './node_modules/esbuild/**/*', './node_modules/@esbuild/**/*']
+  },
   // 站点级安全响应头（生成物自己的严格策略由 lib/guard.js 注入到文件里，这里管应用本身）
   async headers() {
     return [
