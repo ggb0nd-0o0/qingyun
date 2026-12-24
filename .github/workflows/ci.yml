@@ -12,15 +12,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: 自检（不联网：内容把关 / 校验 / React 打包 / 服务端沙箱）
-        run: npm test
-      - name: 构建（本地模式，不调用真实模型）
+      # 这个仓库是 sha256 对象格式（git init --object-format=sha256）；actions/checkout 用的是 sha1 临时仓库，会报 mismatched algorithms，
+      # 所以这里手动用 sha256 仓库拉一次（GitHub 托管 runner 自带 git 2.43+，支持）
+      - name: 拉取代码（sha256 仓库）
+        run: |
+          git init --object-format=sha256 src
+          cd src
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+          git log -1 --oneline
+      - name: 安装依赖 + 自检（不联网：内容把关 / 校验 / React 打包 / 服务端沙箱）
+        working-directory: src
+        run: |
+          npm ci
+          npm test
+      - name: 构建（本地 mock 模式，不调用真实模型）
+        working-directory: src
         run: npm run build
         env:
           QD_TEST_LLM: mock
