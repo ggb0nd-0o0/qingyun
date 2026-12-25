@@ -58,7 +58,7 @@ npm run dev          # 打开 http://localhost:3000
 | 成本护栏 | 临时默认模型（平台那把钥匙）有配额：全局每日 80 次、单 IP 每小时 8 次（`lib/quota.js`，表 `qd_quota`，原子计数；`QD_BUILTIN_DAILY` / `QD_BUILTIN_IP_HOURLY` 可调，`QD_QUOTA_OFF=1` 关）；用户自己的模型不占额度；`/api/me` 回 `quota.remaining` |
 | 版本历史 | 每次成功生成/修改存快照（`qd_versions`，每对话最多 10 个）：`/api/conversations/[id]/versions` 列表、`/versions/[vid]` 全文、POST restore 恢复；恢复也记一条，旧版本不删 |
 | 分享 | 一键生成只读链接（`/s/<token>`，7 天有效）：不用登录、不能改、不会消耗作者的模型 |
-| 取消 / 幂等 | 生成中可随时停下（AbortController → 服务端中断模型请求，状态回到开跑前、不留半成品、不存版本）；每轮带 `requestId`，同一个 id 重发只回放结果，不重复生成、不重复扣额度（`meta.lastRequestId`，响应头 `X-QD-Dup: 1`） |
+| 取消 / 幂等 | 生成中可随时停下：点 ■ 会 POST `/api/conversations/[id]/cancel` 写一个「取消标记」（`qd_flags`，带时间戳），正在跑的那一轮每 0.8 秒读一次并在每次调模型前后检查，看到就中断模型请求，状态回到开跑前、不留半成品、不存版本（线上 Serverless 里浏览器断开不一定传得进去，所以用数据库标记而不是只靠断开连接；本地直连时断开也会立即中止）；每轮带 `requestId`，同一个 id 重发只回放结果，不重复生成、不重复扣额度（`meta.lastRequestId`，响应头 `X-QD-Dup: 1`） |
 | 可观测 / 运维 | `GET /api/health`（状态 / 库类型 / 临时模型剩余额度，不含钥匙）；服务端结构化日志 `lib/log.js` 一行一条 JSON（`run.start / run.done / run.aborted / run.fail / run.dup / quota.blocked` 等，sid 只记指纹）；预览运行时若浏览器报错，预览上方弹红条并写明错误（shim 监听 error / unhandledrejection → postMessage） |
 
 ## 技术一览

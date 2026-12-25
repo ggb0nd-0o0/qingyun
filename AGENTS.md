@@ -2,13 +2,13 @@
 
 ## 项目：青云 — Atoms 风格 Demo（AI 创作工坊）
 - 目标：Atoms 风格 Demo（「青云」，副标「AI 创作工坊」）：6–8h 核心闭环 + 延展能力「运行可观测」，交付免注册在线链接；**不只做网页应用**：产物四种——网页应用 / PPT / 文档 / 表格。视觉 = Proma 三栏壳 + 豆瓣纸感与绿。
-- 形态（已定）：单 Next.js 应用 + Neon Postgres + Vercel Hobby（函数上限 300s，SSE 可用）；生成物为单文件 HTML，放 `sandbox="allow-scripts"` iframe 预览。
+- 形态：单 Next.js 应用 + Neon Postgres + Vercel Hobby（函数上限 300s，SSE 可用）；生成物为单文件 HTML，放 `sandbox="allow-scripts"` iframe 预览。
 - 红线：**平台不内置任何模型**（BYOK，用户自带 OpenAI 兼容 Key，可配多个模型）；Key 仅服务端调用、AES-256-GCM 加密存库，绝不进前端、日志、项目数据或 Git；示例项目是真实生成快照，访客无 Key 也能看；分享页只读不调模型。**临时例外（2026-12-24 起，后续会删）**：`lib/builtin.js` 存一份用 APP_SECRET 加密的「临时默认模型」钥匙（DeepSeek `deepseek-flash`），用户没连模型时才回落，连了用用户的；明文钥匙绝不入库/前端/日志，`/api/me` 只回模型名与地址；关闭设 `QD_BUILTIN_OFF=1` 或清空 `keyEnc`（见 docs/05）。
 - 安全红线：所有用户文本（起手/首句/自选/修改要求）先过 `lib/guard.js` 的 `checkUserInput`（反诈/科普放行）；生成或修改的 HTML 一律经 `hardenHtml` 注入 CSP（`default-src 'none'`）后才入库/预览/分享，`meta.security` 展示在验收页；旧数据 `backfillSecurity` 在 `/api/me` 补齐；接口用 `lib/ratelimit.js` 限流；站点级安全响应头在 `next.config.mjs` 的 `headers()`；见 `docs/04`、`docs/05`。
 - 文案红线：界面面向所有用户，**不出现技术术语**（统一说：访问钥匙 / 服务地址 / 安全预览 / 大约多少字 / 做了几步）；英文工具名只在「开发者」视图显示。见 `docs/02` 第三节。
 - 不做（Demo 范围外）：云沙箱执行命令/终端、真部署/支付/OAuth、多租户 RBAC、计费积分、常驻异步任务（Vercel Hobby 无常驻进程）。
-- 目录：`docs/` 01 功能清单 / 02 原型大纲 / 03 技术方案 / 04 安全 / 05 交付说明 / 06 范围取舍；`prototype/` 静态原型（不参与构建，11 个页面/状态）；**应用代码在仓库根**：`app/api/*` 接口、`app/s/[token]` 只读分享页、`lib/` 服务端逻辑（runtime / llm / store / flow / templates / guard / ratelimit / builtin / react / sandbox / verify / quota / zip / log 等）、`public/` 免构建前端（app.html + app.js + styles.css）。
-- 对话前端约定：澄清题答案可以是选项下标或用户自填文字（≤60 字，用 `answerText(q,v)` 取值）；整条时间线留在 `timelineHTML`，刷新用 `qd_last_conv` 回原对话；计划可增删改（`PLAN_MAX=8`）并整份传给模型。
+- 目录：`docs/` 01 功能清单 / 02 原型大纲 / 03 技术方案 / 04 安全 / 05 交付说明 / 06 范围取舍；`prototype/` 静态原型（不参与构建，11 个页面/状态）；**应用代码在仓库根**：`app/api/*` 接口、`app/s/[token]` 只读分享页、`lib/` 服务端逻辑（runtime / llm / store / flow / templates / guard / ratelimit / builtin / react / sandbox / verify / quota / zip / log 等）、`public/` 免构建前端（app.html/app.js/styles.css）。
+- 对话前端：澄清题答案可以是选项下标或自填文字（≤60 字，`answerText(q,v)`）；整条时间线在 `timelineHTML`，刷新用 `qd_last_conv` 回原对话；计划可增删改（`PLAN_MAX=8`）并整份传给模型。
 - 界面形态：顶栏只有 首页 / 模板；无独立「我的项目」页（项目在左栏）；首页无示例作品，只有 Hero + 模型提示 + 四种产物入口；模板页 22 个（6/6/5/5）；左栏 = ＋新建项目 + 项目→对话（折叠/切换/新对话/重命名/删除）；右栏页签 = 预览/代码/变更/验收/版本/运行记录；新建项目不跳首页、只给输入框；右栏无产物时整块不显示，有产物后可收起；「简洁 / 开发者」视图切换。
 - 详细决策见 `memory/atoms-demo.md`（工作区 memory，经 MEMORY.md 索引）。
 
@@ -18,7 +18,7 @@
 - 应用：`npm install`；`npm run dev`（http://localhost:3000）；`npm run build` + `npx next start -p 3111`；不配 `DATABASE_URL` 时数据存 `.data/db.json`（已 gitignore）
 - 本地无真钥匙验证：`QD_TEST_LLM=mock`（假模型，仅本地/CI 用）；PowerShell 里设环境变量用 `$env:X='v';`
 - 部署：GitHub → Vercel Import → 环境变量 `DATABASE_URL`（Neon）+ `APP_SECRET`；表自动建（见 README）
-- 近期能力（2026-12-24，细节见 docs/05）：数据走 localStorage（`__QD_INIT__`+shim → `PUT …/state`，表 `qd_art_state`）；React 走 `lib/react.js`（多文件 `[[FILE:路径]]`、`meta.jsxFiles`、文件树、`GET …/zip`）；`lib/verify.js` 声明式验收（探控件→steps→`runSteps` 断言→`persistCheck`；`meta.verification`；`POST …/verify`）；`lib/quota.js` 配额（`qd_quota` 日 80 / IP 时 8）；`qd_versions` 版本（`/versions`、`[vid]` GET+restore，右栏「版本」）；确认时生成功能清单 `meta.features/featuresPicked`；取消（abort 回 plan/done，runs 记 aborted）+ `requestId` 幂等（`meta.lastRequestId`）；`/api/health`；`lib/log.js` 一行 JSON 日志；预览报错红条（`#pvErr`）；CI：`npm test`（11 组）+ `scripts/api-check.mjs`（14 组）。
+- 近期能力（2026-12-24/25，见 docs/05）：数据走 localStorage（`__QD_INIT__`+shim → `PUT …/state`，`qd_art_state`）；React 走 `lib/react.js`（多文件 `[[FILE:路径]]`、`meta.jsxFiles`、文件树、`GET …/zip`）；`lib/verify.js` 声明式验收（探控件→steps→`runSteps`→`persistCheck`、`POST …/verify`）；`lib/quota.js` 配额（`qd_quota` 日 80 / IP 时 8）；`qd_versions` 版本（`/versions`、`[vid]` GET+restore）；确认时生成功能清单 `meta.features/featuresPicked`；停下 = `POST …/cancel` 写 `qd_flags` 标记（/run 每 0.8s 轮询 + 调模型前查 `isCanceled`，回 plan/done，runs 记 aborted）+ `requestId` 幂等（`meta.lastRequestId`）；`/api/health`；`lib/log.js` 一行 JSON；预览报错红条 `#pvErr`；CI：`npm test`（11 组）+ `api-check.mjs`（15 组）。
 
 <!-- proma:memory:start -->
 ## 记忆维护

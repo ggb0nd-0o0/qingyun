@@ -74,7 +74,9 @@ export async function POST(req, ctx) {
   }
 
   const t0 = Date.now();
-  // 取消：浏览器断开连接（AbortController.abort）时，req.signal 会触发；流被 cancel() 也一并当作取消
+  // 「停下」标记（数据库里，按对话存）：浏览器断开连接在 Vercel Serverless 上不一定传得进来，
+  // 所以前端点「停下」时另发 POST /cancel 写一个带时间戳的标记；这里轮询到就中断正在等的模型请求。
+  const cancelKey = 'cancel:' + conv.id;
   const ac = new AbortController();
   try { if (req.signal) { if (req.signal.aborted) ac.abort(); else req.signal.addEventListener('abort', () => ac.abort(), { once: true }); } } catch { /* ignore */ }
   let closed = false;
@@ -87,6 +89,20 @@ export async function POST(req, ctx) {
         try { controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type, data })}\n\n`)); } catch { closed = true; }
       };
       const runningPhase = mode === 'iterate' ? 'iterating' : 'running';
+      let cancelPolling = false;
+      let cancelMarked = false;
+      let cancelTimer = null;
+      try { await store.setFlag(sid, cancelKey, ''); } catch { /* 标记清不掉不影响开跑 */ }
+      // 每 0.8 秒看一眼有没有人点「停下」；看到就中断这一轮的模型请求
+      cancelTimer = setInterval(async () => {
+        if (cancelPolling || closed) return;
+        cancelPolling = true;
+        try {
+          const v = await store.getFlag(sid, cancelKey);
+          if (v && Number(v) >= t0 && !ac.signal.aborted) { cancelMarked = true; ac.abort(); }
+        } catch { /* 读不到就下一轮再试 */ } finally { cancelPolling = false; }
+      }, 800);
+      const wasCanceled = async () => { try { const v = await store.getFlag(sid, cancelKey); return !!v && Number(v) >= t0; } catch { return false; } };
       try {
         const patch0 = { phase: runningPhase, error: null };
         if (mode === 'iterate') patch0.iterRequest = request;
@@ -94,7 +110,7 @@ export async function POST(req, ctx) {
         send('phase', { phase: runningPhase });
         logEvent('run.start', { sid: sidTag(sid), conv: conv.id, mode, rid, builtin: !!cred.builtin, model: cred.model });
 
-        const result = await executeRun({ conv, cred, mode, request, signal: ac.signal, emit: send, requestId: rid });
+        const result = await executeRun({ conv, cred, mode, request, signal: ac.signal, emit: send, requestId: rid, isCanceled: wasCanceled });
         const runs = [...(conv.runs || []), result.run];
         const wallMs = Date.now() - t0;
         const totals = (result.run && result.run.totals) || {};
@@ -102,7 +118,7 @@ export async function POST(req, ctx) {
         if (result.aborted) {
           // 用户中途取消：回到开跑前的状态（首轮回到计划、修改回到已完成），已做好的内容不动
           await store.updateConversation(sid, conv.id, { phase: mode === 'iterate' ? 'done' : 'plan', runs, error: null });
-          logEvent('run.aborted', { sid: sidTag(sid), conv: conv.id, mode, rid, ms: wallMs, calls: totals.calls || 0 });
+          logEvent('run.aborted', { sid: sidTag(sid), conv: conv.id, mode, rid, ms: wallMs, calls: totals.calls || 0, by: (await wasCanceled().catch(() => false)) || cancelMarked ? 'cancel' : 'disconnect' });
           send('done', { conv: await store.getConversation(sid, conv.id), aborted: true });
           return;
         }
@@ -140,6 +156,8 @@ export async function POST(req, ctx) {
         } catch {}
       } finally {
         closed = true;
+        clearInterval(cancelTimer);
+        try { await store.setFlag(sid, cancelKey, ''); } catch { /* 清标记失败不影响结果 */ }
         try { controller.close(); } catch {}
       }
     },

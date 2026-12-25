@@ -15,7 +15,8 @@ const DB = process.env.QD_DATA_FILE || 'api-check-db.json';
 const DATA_DIR = path.join(ROOT, '.data');
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.rmSync(path.join(DATA_DIR, DB), { force: true }); } catch {}
 
-const env = { ...process.env, QD_TEST_LLM: 'mock', QD_DATA_FILE: DB, QD_INSECURE_COOKIE: '1', QD_BUILTIN_DAILY: '80', QD_QUOTA_OFF: '' };
+// 单 IP 每小时 8 次是给线上匿名访客的护栏；这套集成测试一轮要跑十几次生成，所以把单 IP 上限调高（仍然走计数，不是关掉配额）
+const env = { ...process.env, QD_TEST_LLM: 'mock', QD_DATA_FILE: DB, QD_INSECURE_COOKIE: '1', QD_BUILTIN_DAILY: '80', QD_BUILTIN_IP_HOURLY: '50', QD_QUOTA_OFF: '' };
 delete env.DATABASE_URL; // 测试走本地 JSON 文件库，不碰线上的库
 const distDir = path.join(ROOT, process.env.QD_DIST_DIR || '.next');
 assert.ok(fs.existsSync(path.join(distDir, 'BUILD_ID')), `没找到构建产物 ${distDir}，先 npm run build`);
@@ -80,6 +81,7 @@ async function main() {
   assert.equal(h.data.db, 'file');
   assert.equal(h.data.builtin.configured, true);
   assert.ok(h.data.builtin.quota && h.data.builtin.quota.daily === 80);
+  assert.equal(h.data.builtin.quota.hourlyPerIp, 50, '单 IP 每小时上限按环境变量 QD_BUILTIN_IP_HOURLY 来');
   assert.ok(!/apiKey|sk-/.test(JSON.stringify(h.data)), '健康检查不能泄露钥匙');
   ok('/api/health：状态 / 库类型 / 临时模型配额（不含任何钥匙）');
 
@@ -235,6 +237,52 @@ async function main() {
   const lastRun = c2after.runs[c2after.runs.length - 1];
   assert.equal(lastRun.status, 'aborted');
   ok('取消生成：浏览器中断连接 → 服务端停下、状态回到计划、不留半成品');
+
+  // 11b) 「停下」标记（POST /cancel，数据库里的取消标记）：线上 Serverless 断开连接不一定传得进去，
+  //      所以前端点停下时另外写一个标记；/run 轮询到就中断模型请求，正常收尾（回放 done 事件，aborted: true）
+  const st5 = await req('POST', '/api/projects', { mode: 'start', text: '做一个待办清单小应用' });
+  const c2id = st5.data.conv.id;
+  await req('POST', `/api/conversations/${c2id}/answers`, { answers: [0, 0, 0] });
+  await req('POST', `/api/conversations/${c2id}/confirm`, {});
+  const idleCancel = await req('POST', `/api/conversations/${c2id}/cancel`, {});
+  assert.equal(idleCancel.status, 200);
+  assert.equal(idleCancel.data.requested, false, '没在跑的时候发停下：幂等返回 requested:false');
+  const runAbort = new AbortController();
+  const cRes = await fetch(`${BASE}/api/conversations/${c2id}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie: jar }, body: JSON.stringify({ mode: 'initial', requestId: 'rid-cancel-flag-1' }), signal: runAbort.signal });
+  const cReader = cRes.body.getReader();
+  const cDec = new TextDecoder();
+  let cBuf = ''; let cEvents = []; let sawRunning = false; let cancelResp = null;
+  const cDeadline = Date.now() + 30000;
+  while (Date.now() < cDeadline) {
+    const { done, value } = await cReader.read();
+    if (done) break;
+    cBuf += cDec.decode(value, { stream: true });
+    let ix;
+    while ((ix = cBuf.indexOf('\n\n')) >= 0) {
+      const chunk = cBuf.slice(0, ix); cBuf = cBuf.slice(ix + 2);
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+      if (line) { try { cEvents.push(JSON.parse(line.slice(6))); } catch { /* ignore */ } }
+    }
+    if (!sawRunning && cEvents.some((e) => e.type === 'phase' && e.data.phase === 'running')) {
+      sawRunning = true;
+      cancelResp = await req('POST', `/api/conversations/${c2id}/cancel`, {});
+    }
+    if (cEvents.some((e) => e.type === 'done')) break;
+  }
+  assert.ok(sawRunning, '应先收到 running 事件');
+  assert.equal(cancelResp && cancelResp.status, 200);
+  assert.equal(cancelResp.data.requested, true, '正在跑的时候发停下：应受理');
+  const doneEv = cEvents.find((e) => e.type === 'done');
+  assert.ok(doneEv, '停下后服务端应照常收尾并发 done 事件');
+  assert.equal(doneEv.data.aborted, true, 'done 事件应标明这一轮是中途停下');
+  assert.equal(doneEv.data.conv.phase, 'plan', '停下后首轮回到 plan');
+  assert.equal(doneEv.data.conv.html, null, '停下后不留半成品');
+  assert.equal(doneEv.data.conv.runs[doneEv.data.conv.runs.length - 1].status, 'aborted');
+  assert.equal((await req('GET', `/api/conversations/${c2id}/versions`)).data.versions.length, 0, '停下不存版本');
+  // 停下之后还能正常再开一轮
+  const rAgain = await runSse(c2id, { mode: 'initial', requestId: 'rid-after-cancel-1' });
+  assert.equal(rAgain.done.phase, 'done', '停下之后重新开跑应正常完成');
+  ok('停下（POST /cancel，数据库标记）：正在跑 → 受理并中断 → done 事件 aborted、回 plan、不留半成品、不存版本，之后还能重跑');
 
   // 12) 多文件 React 项目：App.jsx + components/TodoRow.jsx → 打包 / 文件清单 / ZIP / 沙箱
   const st4 = await req('POST', '/api/projects', { mode: 'start', text: '用 React 做一个待办清单，可以添加、勾选完成、按状态筛选' });

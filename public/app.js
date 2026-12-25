@@ -1134,8 +1134,10 @@ async function startRun() {
   await runStream('initial', '');
 }
 
+let cancelFallbackTimer = null;
 async function runStream(mode, request) {
   if (S.busy) return;
+  clearTimeout(cancelFallbackTimer); cancelFallbackTimer = null;
   const c = S.conv;
   const prev = { phase: c.phase, iterRequest: c.iterRequest };
   const ac = new AbortController();
@@ -1176,10 +1178,10 @@ async function runStream(mode, request) {
       // 用户主动停下：等服务器把状态改回来（首轮回到计划、修改回到已完成），已做好的内容不受影响
       try {
         let d = null;
-        for (let k = 0; k < 12; k++) {
+        for (let k = 0; k < 24; k++) {
           d = await api(`/conversations/${c.id}`);
           if (d.conv.phase !== 'running' && d.conv.phase !== 'iterating') break;
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 300));
         }
         if (d) {
           S.conv = d.conv;
@@ -1199,6 +1201,7 @@ async function runStream(mode, request) {
       if (mode === 'iterate' && request) S.composer = request;
     }
   } finally {
+    clearTimeout(cancelFallbackTimer); cancelFallbackTimer = null;
     S.busy = false; S.live = null; S.abort = null; S.canceled = false;
     if (S.conv) S.rightOpen = autoRight(S.conv.phase) || (S.conv.phase === 'error' && !!S.conv.html);
     render('keep');
@@ -1224,7 +1227,9 @@ function handleRunEvent(ev) {
     render('bottom');
     // 左栅的状态胶囊跟着刷新
     refreshProjects().then(() => render('keep')).catch(() => {});
-    S.versionsFor = null; loadVersions(c.id);
+    const cid = S.conv && S.conv.id;
+    S.versionsFor = null;
+    if (cid) loadVersions(cid);
     api('/me').then((me) => { S.builtin = me.builtin || null; render('keep'); }).catch(() => {});
     const ph = S.conv.phase;
     if (ph === 'done') toast(S.live && S.live.mode === 'iterate' ? '改好了，页面已经更新' : '做好了，去右边看看');
@@ -1410,7 +1415,7 @@ async function action(act, el) {
       }
       break;
     case 'demo-iterate-2': toast('就直接在下面输入框里说，比如：标题再大一点 / 换成暖色调 / 加一个联系区块'); break;
-    case 'send': doSend(); break;
+    case 'send': if (S.busy) break; doSend(); break;
     case 'rtab': S.rightTab = el.dataset.tab; render('keep'); break;
     case 'open-tab': S.rightTab = el.dataset.tab; render('keep'); break;
     case 'open-diff': S.rightTab = 'changes'; S.diffOpen = true; render('keep'); toast('代码改动已展开——平时默认是收着的'); break;
@@ -1456,10 +1461,15 @@ async function action(act, el) {
       break;
     }
     case 'cancel-run': {
-      if (!S.busy || !S.abort) break;
+      if (!S.busy || !S.abort || !c) break;
+      if (S.canceled) break;
       S.canceled = true;
-      try { S.abort.abort(); } catch { /* ignore */ }
       toast('正在停下…');
+      // 告诉服务端「这一轮停下」（标记写进数据库，正在跑的那一轮每 0.8 秒看一眼就会中断模型请求）
+      fetch(`/api/conversations/${c.id}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+      // 兜底：15 秒后还在跑，就直接断开连接（本地 / 服务端真收不到标记时也能停）
+      clearTimeout(cancelFallbackTimer);
+      cancelFallbackTimer = setTimeout(() => { try { if (S.abort) S.abort.abort(); } catch { /* ignore */ } }, 15000);
       break;
     }
     case 'dismiss-pv-err': S.pvErrors = []; renderPvErrors(); break;
