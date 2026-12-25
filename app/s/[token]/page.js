@@ -38,7 +38,7 @@ export async function generateMetadata({ params }) {
   const { token } = await params;
   const robots = { index: false, follow: false }; // 分享链接只给拿到链接的人看，不让搜索引擎收录
   const share = await store.getShare(token);
-  if (!share) return { title: '分享已失效 · 青云', robots };
+  if (!share || share.expiresAt < Date.now()) return { title: '分享已失效 · 青云', robots };
   const conv = await store.getConversation(share.sid, share.convId);
   return { title: (conv?.title || '只读分享') + ' · 青云', robots };
 }

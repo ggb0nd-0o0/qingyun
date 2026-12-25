@@ -1,6 +1,7 @@
 import * as store from '@/lib/store.js';
 import { requireSid } from '@/lib/session.js';
 import { ok, handle, readJson, ApiError } from '@/lib/http.js';
+import { rateLimit } from '@/lib/ratelimit.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,6 +23,8 @@ export const PUT = handle(async (req, ctx) => {
   const { id } = await ctx.params;
   const conv = await store.getConversation(sid, id);
   if (!conv) throw new ApiError(404, 'NOT_FOUND', '这条对话已经找不到了');
+  const rl = rateLimit('state:' + sid, 240, 60 * 1000);
+  if (!rl.ok) throw new ApiError(429, 'TOO_MANY', rl.message);
   const body = await readJson(req);
   const state = typeof body.state === 'string' ? body.state : JSON.stringify(body.state || {});
   if (state.length > MAX_STATE) throw new ApiError(413, 'TOO_BIG', '页面里的数据太多了，存不下了');

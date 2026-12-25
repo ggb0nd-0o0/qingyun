@@ -20,7 +20,12 @@ export const GET = handle(async () => {
 export const POST = handle(async (req) => {
   const sid = await requireSid();
   const body = await readJson(req);
+  // 容量护栏：一个匿名会话最多 60 个项目（防止脚本无限新建把库撑爆）
+  const existing = await store.listProjects(sid);
+  if (existing.length >= 60) throw new ApiError(429, 'TOO_MANY', '项目太多了（最多 60 个）：不用的项目可以在左栏删掉一些，再建新的');
   if (body.mode === 'blank') {
+    const rlBlank = rateLimit('blank:' + sid, 20, 60 * 1000);
+    if (!rlBlank.ok) throw new ApiError(429, 'TOO_MANY', rlBlank.message);
     const { project, conv } = await createBlankProject(sid);
     return ok({ project, conv });
   }

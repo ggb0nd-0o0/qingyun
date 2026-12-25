@@ -192,7 +192,9 @@ ok('功能清单：勾选结果决定写进提示词的内容');
 
 // 11) 模型调用：用户点「停下」→ 应当报「已取消」（ABORT），不能误判成「连不上模型服务」（NETWORK）；
 //     超时 → TIMEOUT。用本机一个「接了请求但永远不回」的小服务模拟，不联网。
-const { chat: chatApi, LlmError } = await import('../lib/llm.js');
+const { chat: chatApi, LlmError, assertSafeBaseUrl } = await import('../lib/llm.js');
+// 本地小服务是 http://127.0.0.1，正常会被「只允许公网 https」拦下；这里显式放开（仅测试用）
+process.env.QD_ALLOW_INSECURE_BASE = '1';
 const http = await import('node:http');
 const mute = http.createServer(() => { /* 故意不回应 */ });
 await new Promise((r) => mute.listen(0, '127.0.0.1', r));
@@ -207,6 +209,29 @@ let e2 = null; try { await chatApi({ ...mk(), maxTokens: 10, timeoutMs: 250 }); 
 assert.equal(e2 && e2.code, 'TIMEOUT', '超过时限应归类为 TIMEOUT（实际：' + (e2 && e2.code) + '）');
 assert.ok(/秒没回应/.test(e2.human || ''), '超时的人话提示应保留');
 mute.close();
+delete process.env.QD_ALLOW_INSECURE_BASE;
 ok('模型调用：用户点停下 → ABORT（不会误判成断网）；超时 → TIMEOUT');
+// 安全：模型服务地址白名单（防 SSRF）——内网 / 本机 / 云元数据 / 非 https 一律拒绝，公网 https 放行
+const blocked = async (u) => { try { await assertSafeBaseUrl(u); return false; } catch (e) { return e.code === 'BAD_URL'; } };
+for (const bad of ['http://api.deepseek.com/v1', 'http://127.0.0.1:11434/v1', 'https://127.0.0.1/v1', 'https://localhost/v1', 'https://169.254.169.254/latest/meta-data', 'https://10.0.0.5/v1', 'https://192.168.1.1/v1', 'https://172.20.1.1/v1', 'https://[::1]/v1', 'https://metadata.google.internal/computeMetadata/v1', 'https://foo.internal/v1', 'https://100.100.100.200/v1']) {
+  assert.equal(await blocked(bad), true, '应拦下：' + bad);
+}
+assert.equal(await assertSafeBaseUrl('https://1.1.1.1/v1'), 'https://1.1.1.1/v1', '公网 https 放行');
+assert.equal(await assertSafeBaseUrl('api.deepseek.com'), 'https://api.deepseek.com/v1', '没写协议的自动补 https 再判断');
+ok('模型服务地址白名单：内网 / 本机 / 云元数据 / http 都拦下，公网 https 放行');
+
+
+// 12) 预览部署不启用平台临时默认钥匙（预览环境没有持久配额库，不能让预览绕过每日额度）
+{
+  const { getBuiltinCredential } = await import('../lib/flow.js');
+  const prevMock = process.env.QD_TEST_LLM;
+  process.env.QD_TEST_LLM = 'mock';
+  assert.ok(getBuiltinCredential(), '正常情况（mock）应能拿到临时默认模型');
+  process.env.VERCEL_ENV = 'preview';
+  assert.equal(getBuiltinCredential(), null, '预览部署应不启用平台临时默认钥匙');
+  delete process.env.VERCEL_ENV;
+  if (prevMock === undefined) delete process.env.QD_TEST_LLM; else process.env.QD_TEST_LLM = prevMock;
+  ok('预览部署（VERCEL_ENV=preview）不启用平台临时默认钥匙');
+}
 
 console.log(`\nci-check 全部通过（${passed} 组断言）`);

@@ -85,6 +85,15 @@ async function main() {
   assert.ok(!/apiKey|sk-/.test(JSON.stringify(h.data)), '健康检查不能泄露钥匙');
   ok('/api/health：状态 / 库类型 / 临时模型配额（不含任何钥匙）');
 
+  // 1b) 安全：模型测试接口（会让服务器去请求用户填的地址）必须带会话 Cookie，不能被匿名当代理用
+  {
+    const anon = await fetch(`${BASE}/api/credentials/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ baseUrl: 'https://example.com/v1', apiKey: 'sk-test-1234567890', model: 'x' }) });
+    assert.equal(anon.status, 401, '没带会话调用模型测试接口应 401');
+    const aj = await anon.json();
+    assert.equal(aj.error.code, 'NO_SESSION');
+    ok('安全：模型测试接口没带会话 Cookie 一律 401（不会被匿名当代理用）');
+  }
+
   // 2) 会话 + 示例项目
   const me = await req('GET', '/api/me');
   assert.equal(me.status, 200);
