@@ -70,7 +70,7 @@ npm run dev          # 打开 http://localhost:3000
 - 访问钥匙：AES-256-GCM 加密存库，只在服务端解密使用；不进前端、不进日志、不进作品、不进分享。
 - 安全（`lib/guard.js`、`lib/ratelimit.js`）：输入把关（9 类越界请求，大白话说明原因）→ 生成后自动注入 CSP 并静态扫描（外链、外发请求、表单外提、cookie、跳转等）→ 结果写进 `meta.security`，展示在交付卡与验收页；接口限流（单会话 10 分钟 40 轮、首句 60 次/分钟）。依据与边界见 `docs/04-安全调研与设计.md`。
 - 数据持久化 & 技术栈 & 沙箱 & 自动验收 & 配额 & 版本 & 多文件 React / 工程包 / 功能清单 / 取消 / 幂等 / 健康检查 / 日志（`qd_art_state` / `qd_quota` / `qd_versions`、`lib/verify.js`、`lib/quota.js`、`lib/react.js`、`lib/sandbox.js`、`lib/zip.js`、`lib/log.js`、`scripts/api-check.mjs`）：见 `docs/05` 的「复测反馈与改进」「三项补齐」「P1 五项」。
-- CI：`.github/workflows/ci.yml`（`npm ci` → `npm test`（`scripts/ci-check.mjs`，11 组纯函数 / 管线断言，不联网）→ `npm run build`（mock）→ `node scripts/api-check.mjs`（`npm run test:api`：真起 `next start`，14 组接口集成断言：全流程 / 取消 / 幂等 / 版本 / ZIP / 多文件 React / 日志，不联网、不连库））。
+- CI：`.github/workflows/ci.yml`（`npm ci` → `npm test`（`scripts/ci-check.mjs`，12 组纯函数 / 管线断言，不联网）→ `npm run build`（mock）→ `node scripts/api-check.mjs`（`npm run test:api`：真起 `next start`，14 组接口集成断言：全流程 / 取消 / 幂等 / 版本 / ZIP / 多文件 React / 日志，不联网、不连库））。
 - 详细设计见 `docs/03-技术方案.md`；产品范围与原型见 `docs/01`、`docs/02`，安全见 `docs/04`，交付与路线图见 `docs/05`，动手前的 113 条能力盘点与取舍见 `docs/06-范围取舍与功能清单.md`，`prototype/` 是可点击的高保真原型（不参与构建）。
 
 ```

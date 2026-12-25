@@ -18,7 +18,7 @@
 - 应用：`npm install`；`npm run dev`（http://localhost:3000）；`npm run build` + `npx next start -p 3111`；不配 `DATABASE_URL` 时数据存 `.data/db.json`（已 gitignore）
 - 本地无真钥匙验证：`QD_TEST_LLM=mock`（假模型，仅本地/CI 用）；PowerShell 里设环境变量用 `$env:X='v';`
 - 部署：GitHub → Vercel Import → 环境变量 `DATABASE_URL`（Neon）+ `APP_SECRET`；表自动建（见 README）
-- 近期能力（2026-12-24/25，见 docs/05）：数据走 localStorage（`__QD_INIT__`+shim → `PUT …/state`，`qd_art_state`）；React 走 `lib/react.js`（多文件 `[[FILE:路径]]`、`meta.jsxFiles`、文件树、`GET …/zip`）；`lib/verify.js` 声明式验收（探控件→steps→`runSteps`→`persistCheck`、`POST …/verify`）；`lib/quota.js` 配额（`qd_quota` 日 80 / IP 时 8）；`qd_versions` 版本（`/versions`、`[vid]` GET+restore）；确认时生成功能清单 `meta.features/featuresPicked`；停下 = `POST …/cancel` 写 `qd_flags` 标记（/run 每 0.8s 轮询 + 调模型前查 `isCanceled`，回 plan/done，runs 记 aborted）+ `requestId` 幂等（`meta.lastRequestId`）；`/api/health`；`lib/log.js` 一行 JSON；预览报错红条 `#pvErr`；CI：`npm test`（11 组）+ `api-check.mjs`（15 组）。
+- 近期能力（2026-12-24/25，见 docs/05）：数据走 localStorage（`__QD_INIT__`+shim → `PUT …/state`，`qd_art_state`）；React 走 `lib/react.js`（多文件 `[[FILE:路径]]`、`meta.jsxFiles`、文件树、`GET …/zip`）；`lib/verify.js` 声明式验收（探控件→steps→`runSteps`→`persistCheck`、`POST …/verify`）；`lib/quota.js` 配额（`qd_quota` 日 80 / IP 时 8）；`qd_versions` 版本（`/versions`、`[vid]` GET+restore）；确认时生成功能清单 `meta.features/featuresPicked`；停下 = `POST …/cancel` 写 `qd_flags` 标记（/run 每 0.8s 轮询 + 调模型前查 `isCanceled`，回 plan/done，runs 记 aborted）+ `requestId` 幂等（`meta.lastRequestId`）；`/api/health`；`lib/log.js` 一行 JSON；预览报错红条 `#pvErr`；CI：`npm test`（12 组）+ `api-check.mjs`（15 组）。
 
 <!-- proma:memory:start -->
 ## 记忆维护

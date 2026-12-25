@@ -190,4 +190,23 @@ assert.deepEqual(featuresPicked({ meta: { features: convF.meta.features, feature
 assert.deepEqual(featuresPicked({ meta: { features: convF.meta.features } }), ['数据保存在本机，刷新不丢', '手机上也要好用', '可以按状态筛选'], '没有 featuresPicked 时默认全选');
 ok('功能清单：勾选结果决定写进提示词的内容');
 
+// 11) 模型调用：用户点「停下」→ 应当报「已取消」（ABORT），不能误判成「连不上模型服务」（NETWORK）；
+//     超时 → TIMEOUT。用本机一个「接了请求但永远不回」的小服务模拟，不联网。
+const { chat: chatApi, LlmError } = await import('../lib/llm.js');
+const http = await import('node:http');
+const mute = http.createServer(() => { /* 故意不回应 */ });
+await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+const murl = `http://127.0.0.1:${mute.address().port}/v1`;
+const mk = () => ({ baseUrl: murl, apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }] });
+const ac1 = new AbortController();
+setTimeout(() => ac1.abort(), 150);
+let e1 = null; try { await chatApi({ ...mk(), maxTokens: 10, timeoutMs: 5000, signal: ac1.signal }); } catch (e) { e1 = e; }
+assert.ok(e1 instanceof LlmError, '应当抛 LlmError');
+assert.equal(e1.code, 'ABORT', '用户取消应归类为 ABORT（实际：' + e1.code + ' ' + e1.human + '）');
+let e2 = null; try { await chatApi({ ...mk(), maxTokens: 10, timeoutMs: 250 }); } catch (e) { e2 = e; }
+assert.equal(e2 && e2.code, 'TIMEOUT', '超过时限应归类为 TIMEOUT（实际：' + (e2 && e2.code) + '）');
+assert.ok(/秒没回应/.test(e2.human || ''), '超时的人话提示应保留');
+mute.close();
+ok('模型调用：用户点停下 → ABORT（不会误判成断网）；超时 → TIMEOUT');
+
 console.log(`\nci-check 全部通过（${passed} 组断言）`);
